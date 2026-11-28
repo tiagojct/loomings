@@ -49,6 +49,8 @@ describe('the boot chunk on the build target', () => {
     expect(modules).toContain(join(here, 'mermaid.js'));
     expect(modules).toContain(join(here, 'preview-client.js'));
     expect(modules).not.toContain(join(here, 'preview-worker.js'));
+    expect(modules).toContain(join(here, 'teaching', 'client.js'));
+    expect(modules).not.toContain(join(here, 'teaching', 'worker.js'));
     expect(modules).not.toContain(join(here, 'citations', 'worker.js'));
   });
 

@@ -15,7 +15,7 @@ import { createPreviewLifecycle } from './preview-lifecycle.js';
 import { linkFromPaste } from './links.js';
 import { smartTypography } from './typography.js';
 import { blockForLine, previewBlocks } from './pairing.js';
-import { analyse } from './teaching/report.js';
+import { createTeachingClient } from './teaching/client.js';
 import { explain, markerAt, frontmatterRange } from './teaching/glossary.js';
 import { parseCheck } from './teaching/directives.js';
 import { outline, sections, limitsIn, sectionAt } from './teaching/sections.js';
@@ -2015,33 +2015,16 @@ function scheduleTeaching() {
   teachingTimer = setTimeout(runTeaching, 400);
 }
 
-// The analysis runs in a worker, so typing never waits for it; where a
-// worker cannot start, it runs here after the same pause. An answer counts
-// only while the document is still the text it read.
-/** @type {Worker|null|undefined} */ let teachingWorker;
+// The client bounds worker requests and falls back locally if the worker fails.
+const teachingClient = createTeachingClient();
 
-function startTeachingWorker() {
-  try {
-    const worker = new Worker(new URL('./teaching/worker.js', import.meta.url), { type: 'module' });
-    worker.onmessage = (event) => {
-      if (event.data.id === teachingRevision) applyTeaching(event.data.id, event.data.report);
-    };
-    worker.onerror = () => { worker.terminate(); teachingWorker = null; runTeaching(); };
-    return worker;
-  } catch (_) {
-    return null;
-  }
-}
-
-function runTeaching() {
+async function runTeaching() {
   teachingTimer = null;
-  if (teachingWorker === undefined) teachingWorker = startTeachingWorker();
+  const id = teachingRevision;
   const text = getText();
-  if (teachingWorker) {
-    teachingWorker.postMessage({ id: teachingRevision, text, attached: attachedChecks });
-  } else {
-    applyTeaching(teachingRevision, analyse(text, attachedChecks));
-  }
+  const attached = attachedChecks;
+  const report = await teachingClient.analyse(id, text, attached);
+  if (report !== null && id === teachingRevision) applyTeaching(id, report);
 }
 
 /**
