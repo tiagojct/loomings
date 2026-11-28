@@ -32,7 +32,7 @@ export function utf8Bytes(text) {
  * @param {number} limit
  */
 function assertBytes(label, bytes, limit) {
-  if (bytes > limit) {
+  if (!Number.isFinite(bytes) || bytes < 0 || bytes > limit) {
     throw new ImportLimitError(`${label} exceeds the ${limit / MIB} MiB limit.`);
   }
 }

@@ -44,6 +44,25 @@ describe('import limits', () => {
     expect(() => assertBytes(limit + 1)).toThrow(`${limit / 1_048_576} MiB`);
   });
 
+  it.each([
+    ['citation files', (bytes) => assertCitationFileBytes('refs.bib', bytes)],
+    ['citation libraries', assertCitationLibraryBytes],
+    ['SVG files', assertSvgBytes],
+    ['image data', assertImageDataBytes],
+    ['image blobs', assertImageBlobBytes],
+    ['DOCX PNG images', assertDocxPngBytes],
+  ].flatMap(([assertionName, assertBytes]) => [
+    ['NaN', Number.NaN],
+    ['positive infinity', Number.POSITIVE_INFINITY],
+    ['negative one', -1],
+    ['negative infinity', Number.NEGATIVE_INFINITY],
+  ].map(([invalidName, bytes]) => [assertionName, invalidName, assertBytes, bytes])))(
+    'rejects %s byte counts of %s with ImportLimitError',
+    (_assertionName, _invalidName, assertBytes, bytes) => {
+      expect(() => assertBytes(bytes)).toThrow(ImportLimitError);
+    },
+  );
+
   it('includes the citation filename in an over-limit error', () => {
     try {
       assertCitationFileBytes('references.bib', 8 * 1_048_576 + 1);
