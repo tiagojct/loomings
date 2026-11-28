@@ -11,9 +11,11 @@ const BASE = '__BASE__';
 const PRECACHE = __ASSETS__;
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting())
-  );
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)));
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -23,6 +25,15 @@ self.addEventListener('activate', (event) => {
       .then(() => self.clients.claim())
   );
 });
+
+const writeCache = async (request, response) => {
+  try {
+    const cache = await caches.open(CACHE);
+    await cache.put(request, response);
+  } catch {
+    // A cache write must not prevent a successful network response.
+  }
+};
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -38,7 +49,7 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok && isShell) caches.open(CACHE).then((cache) => cache.put(BASE, res.clone()));
+          if (res.ok && isShell) event.waitUntil(writeCache(BASE, res.clone()));
           return res;
         })
         .catch(() => caches.match(BASE))
@@ -48,7 +59,7 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok) caches.open(CACHE).then((cache) => cache.put(req, res.clone()));
+      if (res.ok) event.waitUntil(writeCache(req, res.clone()));
       return res;
     }))
   );

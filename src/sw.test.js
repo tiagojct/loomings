@@ -14,10 +14,11 @@ const SOURCE = TEMPLATE
 
 const ORIGIN = 'https://loomings.test';
 
-function createWorker({ network } = {}) {
+function createWorker({ network, failPut = [] } = {}) {
   const listeners = new Map();
   const cache = new Map();
   const deleted = [];
+  const skipWaitingCalls = [];
 
   // CacheStorage keys absolute URLs; the worker asks with a root-relative
   // precache path and with a Request, so both normalise to the same key.
@@ -29,7 +30,10 @@ function createWorker({ network } = {}) {
   const caches = {
     open: async () => ({
       addAll: async (urls) => { for (const url of urls) cache.set(key(url), `cached:${url}`); },
-      put: async (request, response) => { cache.set(key(request), response); },
+      put: async (request, response) => {
+        if (failPut.includes(key(request))) throw new Error('cache write failed');
+        cache.set(key(request), response);
+      },
     }),
     keys: async () => ['loomings-9.9.8', 'loomings-9.9.9', 'unrelated-cache'],
     delete: async (name) => { deleted.push(name); return true; },
@@ -42,7 +46,7 @@ function createWorker({ network } = {}) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(handler);
     },
-    skipWaiting: async () => {},
+    skipWaiting: async () => { skipWaitingCalls.push(true); },
     clients: { claim: async () => {} },
   };
 
@@ -54,7 +58,7 @@ function createWorker({ network } = {}) {
   // eslint-disable-next-line no-new-func
   new Function('self', 'caches', 'fetch', SOURCE)(self, caches, fetchMock);
 
-  return { listeners, cache, deleted };
+  return { listeners, cache, deleted, skipWaitingCalls };
 }
 
 function event(type, props) {
@@ -80,6 +84,17 @@ describe('service worker', () => {
     await fire(worker, 'install', evt);
 
     expect([...worker.cache.keys()]).toEqual([`${ORIGIN}/app/`, `${ORIGIN}/app/assets/app.js`]);
+    expect(worker.skipWaitingCalls).toEqual([]);
+  });
+
+  it('skips waiting only when it receives the SKIP_WAITING message', async () => {
+    const worker = createWorker();
+
+    await fire(worker, 'message', event('message', { data: { type: 'OTHER' } }));
+    expect(worker.skipWaitingCalls).toEqual([]);
+
+    await fire(worker, 'message', event('message', { data: { type: 'SKIP_WAITING' } }));
+    expect(worker.skipWaitingCalls).toEqual([true]);
   });
 
   it('drops older cache versions on activate and keeps unrelated caches', async () => {
@@ -123,6 +138,56 @@ describe('service worker', () => {
     const response = await evt.responded;
     expect(await response.text()).toBe(`network:${ORIGIN}/app/`);
     expect(worker.cache.has(`${ORIGIN}/app/`)).toBe(true);
+  });
+
+  it('returns the shell network response when its cache write fails', async () => {
+    const worker = createWorker({ failPut: [`${ORIGIN}/app/`] });
+    const evt = event('fetch', { request: { url: `${ORIGIN}/app/`, mode: 'navigate', method: 'GET' } });
+
+    await fire(worker, 'fetch', evt);
+    const response = await evt.responded;
+    expect(evt.waits).toHaveLength(1);
+    await Promise.all(evt.waits);
+
+    expect(await response.text()).toBe(`network:${ORIGIN}/app/`);
+  });
+
+  it('returns the asset network response when its cache write fails', async () => {
+    const worker = createWorker({ failPut: [`${ORIGIN}/app/assets/new.js`] });
+    const evt = event('fetch', {
+      request: { url: `${ORIGIN}/app/assets/new.js`, mode: 'no-cors', method: 'GET' },
+    });
+
+    await fire(worker, 'fetch', evt);
+    const response = await evt.responded;
+    expect(evt.waits).toHaveLength(1);
+    await Promise.all(evt.waits);
+
+    expect(await response.text()).toBe(`network:${ORIGIN}/app/assets/new.js`);
+  });
+
+  it('registers shell cache writes through the fetch event lifetime', async () => {
+    const worker = createWorker();
+    const evt = event('fetch', { request: { url: `${ORIGIN}/app/`, mode: 'navigate', method: 'GET' } });
+
+    await fire(worker, 'fetch', evt);
+    await evt.responded;
+
+    expect(evt.waits).toHaveLength(1);
+    await Promise.all(evt.waits);
+  });
+
+  it('registers asset cache writes through the fetch event lifetime', async () => {
+    const worker = createWorker();
+    const evt = event('fetch', {
+      request: { url: `${ORIGIN}/app/assets/new.js`, mode: 'no-cors', method: 'GET' },
+    });
+
+    await fire(worker, 'fetch', evt);
+    await evt.responded;
+
+    expect(evt.waits).toHaveLength(1);
+    await Promise.all(evt.waits);
   });
 
   it('keeps the shell in the cache after a navigation to a licence file', async () => {
