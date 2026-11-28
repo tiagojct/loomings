@@ -8,6 +8,10 @@
 
 import exampleContent from '../examples/loomings.md?raw';
 import { version as pkgVersion } from '../package.json';
+import {
+  assertCitationFileBytes, assertCitationLibraryBytes, ImportLimitError, utf8Bytes,
+  IMPORT_LIMITS,
+} from './import-limits.js';
 
 export const hasFileSystemAccess = typeof window !== 'undefined' && 'showOpenFilePicker' in window && 'showSaveFilePicker' in window;
 
@@ -563,7 +567,10 @@ function citationKind(name) {
 
 /** @param {File} file */
 async function readCitationFile(file) {
-  return decodeCitationBytes(await file.arrayBuffer());
+  if (Number.isFinite(file.size)) assertCitationFileBytes(file.name, file.size);
+  const decoded = decodeCitationBytes(await file.arrayBuffer());
+  assertCitationFileBytes(file.name, utf8Bytes(decoded.text));
+  return decoded;
 }
 
 /**
@@ -573,7 +580,12 @@ export async function listCitationFiles() {
   try {
     const all = await idbValuesWithPrefix(CITATION_PREFIX);
     return all
-      .filter((r) => r && typeof r.name === 'string' && typeof r.text === 'string')
+      .filter((r) => (
+        r
+        && typeof r.name === 'string'
+        && typeof r.text === 'string'
+        && utf8Bytes(r.text) <= IMPORT_LIMITS.citationFileBytes
+      ))
       .sort((a, b) => a.name.localeCompare(b.name));
   } catch (_) {
     return [];
@@ -586,6 +598,21 @@ export async function listCitationFiles() {
  */
 export async function saveCitationFile({ name, kind, text, handle, encodingNote }) {
   try {
+    const bytes = utf8Bytes(text);
+    assertCitationFileBytes(name, bytes);
+    const lower = name.toLowerCase();
+    const all = await idbValuesWithPrefix(CITATION_PREFIX);
+    const otherBytes = all.reduce((total, old) => {
+      if (
+        !old
+        || typeof old.name !== 'string'
+        || old.name.toLowerCase() === lower
+        || typeof old.text !== 'string'
+      ) return total;
+      return total + utf8Bytes(old.text);
+    }, 0);
+    assertCitationLibraryBytes(otherBytes + bytes);
+
     /** @type {any} */
     const record = { name, kind, text, saved: Date.now() };
     if (handle) record.handle = handle;
@@ -600,9 +627,13 @@ export async function saveCitationFile({ name, kind, text, handle, encodingNote 
     }
     // Names are equal when they differ only in case: remove the old record
     // only after the new one is written.
-    const lower = name.toLowerCase();
-    for (const old of await listCitationFiles()) {
-      if (old.name !== name && old.name.toLowerCase() === lower) await idbDelete(CITATION_PREFIX + old.name);
+    for (const old of all) {
+      if (
+        old
+        && typeof old.name === 'string'
+        && old.name !== name
+        && old.name.toLowerCase() === lower
+      ) await idbDelete(CITATION_PREFIX + old.name);
     }
     return true;
   } catch (_) {
@@ -678,7 +709,8 @@ export async function pickCitationFile() {
     const { text, encodingNote } = await readCitationFile(file);
     const stored = await saveCitationFile({ name: file.name, kind, text, handle, encodingNote });
     return { name: file.name, kind, text, encodingNote, stored };
-  } catch (_) {
+  } catch (err) {
+    if (err instanceof ImportLimitError) throw err;
     return null;
   }
 }

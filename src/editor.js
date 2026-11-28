@@ -25,6 +25,7 @@ import { qrSvg, qrPrintSide } from './qr.js';
 import { handoutCss, paperFor, oneAtATime, withWaitStatus } from './handout.js';
 import { countWords, readingTime } from './stats.js';
 import { escapeHtml } from './html.js';
+import { ImportLimitError } from './import-limits.js';
 import { attachMenu, closeAllMenus, hasOpenMenus } from './menu.js';
 import { PALETTES, FAMILY_ORDER, DEFAULT_FAMILY, roles, cssVars } from './palettes.js';
 import { nextFontSize, nextWidth } from './preferences.js';
@@ -2099,7 +2100,14 @@ function renderNotesMenu() {
 
 /** Asks for the missing citation file and reads the citations again. */
 async function addCitationFile() {
-  const file = await pickCitationFile();
+  let file;
+  try {
+    file = await pickCitationFile();
+  } catch (err) {
+    if (!(err instanceof ImportLimitError)) throw err;
+    flashStatus(err.message);
+    return;
+  }
   if (!file) return;
   flashStatus(file.stored ? `Added ${file.name}; it stays in this browser` : `Could not save ${file.name} in this browser`);
   await loadStoredFiles();

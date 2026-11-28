@@ -8,6 +8,7 @@ import {
   openHandle, openFile, openRecent, saveFile, saveFileAs, forgetFile, adoptFileHandle, hasFileHandle, downloadMarkdown,
   initDragDrop, listCitationFiles, saveCitationFile, deleteCitationFile, decodeCitationBytes, refreshCitationFiles,
 } from './browser.js';
+import { ImportLimitError, IMPORT_LIMITS } from './import-limits.js';
 
 function writableHandle(name, content) {
   const write = vi.fn();
@@ -697,6 +698,122 @@ describe('citation files', () => {
     await saveCitationFile({ name: 'refs.bib', kind: 'bib', text: 'two' });
     const list = await listCitationFiles();
     expect(list.map((f) => f.name)).toEqual(['refs.bib']);
+  });
+
+  it('rejects an oversized dropped citation before reading it', async () => {
+    const win = new Window();
+    const previous = globalThis.document;
+    globalThis.document = win.document;
+    const result = new Promise((resolve) => {
+      initDragDrop(
+        () => {},
+        (err) => resolve({ error: err }),
+        (citation) => resolve({ citation }),
+      );
+    });
+    const arrayBuffer = vi.fn(async () => new ArrayBuffer(0));
+    try {
+      const ev = new win.Event('drop', { cancelable: true });
+      ev.dataTransfer = {
+        items: [{ kind: 'file' }],
+        files: [{ name: 'large.bib', size: IMPORT_LIMITS.citationFileBytes + 1, arrayBuffer }],
+      };
+      document.dispatchEvent(ev);
+      const outcome = await result;
+
+      expect(outcome.error).toBeInstanceOf(ImportLimitError);
+      expect(arrayBuffer).not.toHaveBeenCalled();
+      expect(await listCitationFiles()).toEqual([]);
+    } finally {
+      globalThis.document = previous;
+    }
+  });
+
+  it('accepts a dropped citation exactly at the per-file byte limit', async () => {
+    const win = new Window();
+    const previous = globalThis.document;
+    globalThis.document = win.document;
+    const result = new Promise((resolve) => {
+      initDragDrop(
+        () => {},
+        (err) => resolve({ error: err }),
+        (citation) => resolve({ citation }),
+      );
+    });
+    const text = 'a'.repeat(IMPORT_LIMITS.citationFileBytes);
+    const arrayBuffer = vi.fn(async () => new TextEncoder().encode(text).buffer);
+    try {
+      const ev = new win.Event('drop', { cancelable: true });
+      ev.dataTransfer = {
+        items: [{ kind: 'file' }],
+        files: [{ name: 'limit.bib', size: IMPORT_LIMITS.citationFileBytes, arrayBuffer }],
+      };
+      document.dispatchEvent(ev);
+      const outcome = await result;
+
+      expect(outcome.error).toBeUndefined();
+      expect(outcome.citation).toEqual({
+        name: 'limit.bib', kind: 'bib', text, encodingNote: false, stored: true,
+      });
+      expect((await listCitationFiles()).map(({ name, text: saved }) => [name, saved])).toEqual([['limit.bib', text]]);
+    } finally {
+      globalThis.document = previous;
+    }
+  });
+
+  it('does not grow the citation library past its total byte limit', async () => {
+    const text = 'x'.repeat(IMPORT_LIMITS.citationFileBytes);
+    for (let i = 0; i < 4; i += 1) {
+      expect(await saveCitationFile({ name: `refs-${i}.bib`, kind: 'bib', text })).toBe(true);
+    }
+    const before = (await listCitationFiles()).map(({ name, text }) => [name, text]);
+
+    expect(await saveCitationFile({ name: 'fifth.bib', kind: 'bib', text: 'x' })).toBe(false);
+    expect((await listCitationFiles()).map(({ name, text }) => [name, text])).toEqual(before);
+  });
+
+  it('omits oversized legacy citation records from the library', async () => {
+    try {
+      await idbSet('citation-file:legacy.bib', {
+        name: 'legacy.bib',
+        kind: 'bib',
+        text: 'x'.repeat(IMPORT_LIMITS.citationFileBytes + 1),
+        saved: Date.now(),
+      });
+
+      expect(await listCitationFiles()).toEqual([]);
+    } finally {
+      await deleteCitationFile('legacy.bib');
+    }
+  });
+
+  it('keeps the stored citation when a refreshed file exceeds the per-file limit', async () => {
+    const file = {
+      size: IMPORT_LIMITS.citationFileBytes + 1,
+      arrayBuffer: vi.fn(async () => new TextEncoder().encode('new').buffer),
+    };
+    const handle = {
+      kind: 'file',
+      name: 'refresh.bib',
+      queryPermission: async () => 'granted',
+      getFile: async () => file,
+    };
+    const realClone = globalThis.structuredClone;
+    globalThis.structuredClone = (v) => (
+      v && typeof v === 'object' && 'handle' in v
+        ? { ...realClone({ ...v, handle: undefined }), handle: v.handle }
+        : realClone(v)
+    );
+    try {
+      await saveCitationFile({ name: 'refresh.bib', kind: 'bib', text: 'old', handle });
+
+      expect(await refreshCitationFiles()).toEqual([]);
+      expect((await listCitationFiles()).find((record) => record.name === 'refresh.bib').text).toBe('old');
+      expect(file.arrayBuffer).not.toHaveBeenCalled();
+    } finally {
+      globalThis.structuredClone = realClone;
+      await deleteCitationFile('refresh.bib');
+    }
   });
 
   it('keeps the old record when the replacing write fails', async () => {
