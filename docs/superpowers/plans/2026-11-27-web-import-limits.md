@@ -67,7 +67,7 @@ expect(IMPORT_LIMITS).toEqual({
 });
 ```
 
-For every byte assertion, prove the exact limit passes and limit plus one throws `ImportLimitError`. Prove `utf8Bytes('ção') === 4`.
+For every byte assertion, prove the exact limit passes and limit plus one throws `ImportLimitError`. Prove `utf8Bytes('ção') === 5` and `utf8Bytes('cão') === 4`.
 
 For dimensions, prove `4096 x 4096` passes, `4097 x 1` throws, and `4096 x 4097` throws. Prove a non-finite or negative dimension throws.
 
