@@ -7,7 +7,7 @@ import {
   saveScratch, readScratch, clearScratch,
   openHandle, openFile, openRecent, saveFile, saveFileAs, forgetFile, adoptFileHandle, hasFileHandle, downloadMarkdown,
   initDragDrop, listCitationFiles, saveCitationFile, deleteCitationFile, decodeCitationBytes, refreshCitationFiles,
-  pickCitationFile,
+  pickCitationFile, loadImageForDocx,
 } from './browser.js';
 import { ImportLimitError, IMPORT_LIMITS } from './import-limits.js';
 
@@ -622,6 +622,143 @@ describe('downloads', () => {
       expect(revoke).toHaveBeenCalledWith('blob:loomings-test');
     } finally {
       globalThis.document = previous;
+    }
+  });
+});
+
+describe('DOCX image imports', () => {
+  function installImageEnvironment({ width = 1, height = 1, pngBytes = 3 } = {}) {
+    const previousImage = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+    const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    class FakeImage {
+      constructor() {
+        this.naturalWidth = width;
+        this.naturalHeight = height;
+        this.decode = vi.fn(async () => {});
+      }
+    }
+    const png = {
+      size: pngBytes,
+      arrayBuffer: vi.fn(async () => new Uint8Array([1, 2, 3]).buffer),
+    };
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => ({
+        fillRect: vi.fn(),
+        drawImage: vi.fn(),
+      })),
+      toBlob: vi.fn((callback) => callback(png)),
+    };
+    const createElement = vi.fn((name) => name === 'canvas' ? canvas : null);
+    Object.defineProperty(globalThis, 'Image', { configurable: true, value: vi.fn(FakeImage) });
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement } });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:docx-image');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    return {
+      canvas,
+      createElement,
+      Image: globalThis.Image,
+      png,
+      restore() {
+        if (previousImage) Object.defineProperty(globalThis, 'Image', previousImage);
+        else delete globalThis.Image;
+        if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument);
+        else delete globalThis.document;
+        vi.restoreAllMocks();
+      },
+    };
+  }
+
+  it('rejects an oversized inline SVG before creating a blob URL', async () => {
+    const browser = installImageEnvironment();
+    try {
+      const result = await loadImageForDocx({ svg: 'x'.repeat(IMPORT_LIMITS.svgBytes + 1) });
+      expect(result).toBeNull();
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      browser.restore();
+    }
+  });
+
+  it('rejects an oversized base64 data URI before constructing an image', async () => {
+    const browser = installImageEnvironment();
+    const encodedBytes = 4 * Math.ceil((IMPORT_LIMITS.imageDataBytes + 1) / 3);
+    try {
+      const result = await loadImageForDocx({
+        src: `data:image/png;base64,${'A'.repeat(encodedBytes)}`,
+      });
+      expect(result).toBeNull();
+      expect(browser.Image).not.toHaveBeenCalled();
+    } finally {
+      browser.restore();
+    }
+  });
+
+  it('rejects a known oversized image before constructing an image', async () => {
+    const browser = installImageEnvironment();
+    try {
+      const result = await loadImageForDocx({
+        src: 'https://example.org/image.png',
+        byteLength: IMPORT_LIMITS.imageBlobBytes + 1,
+      });
+      expect(result).toBeNull();
+      expect(browser.Image).not.toHaveBeenCalled();
+    } finally {
+      browser.restore();
+    }
+  });
+
+  it.each([[4097, 1], [4096, 4097]])(
+    'rejects natural dimensions %s x %s before creating a canvas',
+    async (width, height) => {
+      const browser = installImageEnvironment({ width, height });
+      try {
+        const result = await loadImageForDocx({ src: 'https://example.org/image.png' });
+        expect(result).toBeNull();
+        expect(browser.createElement).not.toHaveBeenCalled();
+      } finally {
+        browser.restore();
+      }
+    },
+  );
+
+  it('rejects scaled SVG dimensions beyond the canvas limit', async () => {
+    const browser = installImageEnvironment({ width: 2049, height: 1 });
+    try {
+      const result = await loadImageForDocx({ svg: '<svg/>' });
+      expect(result).toBeNull();
+      expect(browser.createElement).not.toHaveBeenCalled();
+    } finally {
+      browser.restore();
+    }
+  });
+
+  it('rejects an oversized PNG before reading its bytes', async () => {
+    const browser = installImageEnvironment({ pngBytes: IMPORT_LIMITS.docxPngBytes + 1 });
+    try {
+      const result = await loadImageForDocx({ src: 'https://example.org/image.png' });
+      expect(result).toBeNull();
+      expect(browser.png.arrayBuffer).not.toHaveBeenCalled();
+    } finally {
+      browser.restore();
+    }
+  });
+
+  it('returns PNG bytes and natural dimensions for a valid image', async () => {
+    const browser = installImageEnvironment();
+    try {
+      await expect(loadImageForDocx({ src: 'https://example.org/image.png' })).resolves.toEqual({
+        data: new Uint8Array([1, 2, 3]),
+        type: 'png',
+        width: 1,
+        height: 1,
+      });
+      expect(browser.canvas.width).toBe(1);
+      expect(browser.canvas.height).toBe(1);
+    } finally {
+      browser.restore();
     }
   });
 });

@@ -9,8 +9,9 @@
 import exampleContent from '../examples/loomings.md?raw';
 import { version as pkgVersion } from '../package.json';
 import {
-  assertCitationFileBytes, assertCitationLibraryBytes, ImportLimitError, utf8Bytes,
-  IMPORT_LIMITS,
+  assertCitationFileBytes, assertCitationLibraryBytes, assertDocxPngBytes,
+  assertImageBlobBytes, assertImageDataBytes, assertImageDimensions, assertSvgBytes,
+  ImportLimitError, utf8Bytes, IMPORT_LIMITS,
 } from './import-limits.js';
 
 export const hasFileSystemAccess = typeof window !== 'undefined' && 'showOpenFilePicker' in window && 'showSaveFilePicker' in window;
@@ -304,12 +305,36 @@ export async function downloadDocx(blob, suggestedName) {
 }
 
 /**
+ * Counts the decoded octets in a non-base64 data URI payload without building
+ * a second string or byte array.
+ *
+ * @param {string} payload
+ * @returns {number}
+ */
+function dataUriDecodedBytes(payload) {
+  let bytes = 0;
+  for (let i = 0; i < payload.length;) {
+    if (payload.charCodeAt(i) === 0x25) {
+      const escaped = payload.slice(i + 1, i + 3);
+      if (!/^[\da-f]{2}$/i.test(escaped)) throw new URIError('Malformed data URI escape.');
+      bytes++;
+      i += 3;
+      continue;
+    }
+    const point = payload.codePointAt(i) ?? 0;
+    bytes += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    i += point > 0xffff ? 2 : 1;
+  }
+  return bytes;
+}
+
+/**
  * Loads an image for the DOCX export and returns it as PNG bytes with its size
  * in pixels. An SVG source (a rendered diagram) is drawn at twice its size.
  * Null when the image cannot load, or when the browser taints the canvas (an
  * image from another origin without CORS).
  *
- * @param {{src: string} | {svg: string}} source
+ * @param {{src: string, byteLength?: number} | {svg: string}} source
  * @returns {Promise<{data: Uint8Array, type: 'png', width: number, height: number}|null>}
  */
 export async function loadImageForDocx(source) {
@@ -317,12 +342,28 @@ export async function loadImageForDocx(source) {
   let revoke = false;
   try {
     if ('svg' in source) {
+      assertSvgBytes(utf8Bytes(source.svg));
       let markup = source.svg;
       if (!/<svg[^>]*\sxmlns=/.test(markup)) markup = markup.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+      assertSvgBytes(utf8Bytes(markup));
       url = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' }));
       revoke = true;
     } else {
+      if (source.byteLength !== undefined) assertImageBlobBytes(source.byteLength);
       url = source.src;
+      if (/^data:/i.test(url)) {
+        const comma = url.indexOf(',');
+        if (comma < 0) throw new URIError('Malformed data URI.');
+        const metadata = url.slice(0, comma);
+        const payload = url.slice(comma + 1);
+        if (/;base64$/i.test(metadata)) {
+          const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+          assertImageDataBytes(Math.floor(payload.length * 3 / 4) - padding);
+        } else {
+          assertImageDataBytes(utf8Bytes(payload));
+          assertImageDataBytes(dataUriDecodedBytes(payload));
+        }
+      }
     }
     const img = new Image();
     img.decoding = 'async';
@@ -331,16 +372,22 @@ export async function loadImageForDocx(source) {
     const scale = 'svg' in source ? 2 : 1;
     const width = img.naturalWidth || 300;
     const height = img.naturalHeight || 150;
+    assertImageDimensions(width, height);
+    const canvasWidth = width * scale;
+    const canvasHeight = height * scale;
+    assertImageDimensions(canvasWidth, canvasHeight);
     const canvas = document.createElement('canvas');
-    canvas.width = width * scale;
-    canvas.height = height * scale;
+    canvas.width = canvasWidth;
+    canvas.height = canvasHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    /** @type {Blob|null} */
     const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!png) return null;
+    assertDocxPngBytes(png.size);
     return { data: new Uint8Array(await png.arrayBuffer()), type: 'png', width, height };
   } catch (_) {
     return null;

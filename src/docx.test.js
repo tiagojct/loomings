@@ -4,6 +4,7 @@ import { Window } from 'happy-dom';
 import JSZip from 'jszip';
 import { htmlToDocx, documentFields } from './docx.js';
 import { renderMarkdown } from './markdown.js';
+import { ImportLimitError } from './import-limits.js';
 
 const parse = (html) => new new Window().DOMParser().parseFromString(html, 'text/html');
 
@@ -74,6 +75,10 @@ describe('htmlToDocx', () => {
     expect(ok.zip.file(/word\/media\//).length).toBe(1);
     const miss = await files('<p><img src="a.png" alt="dot"></p>');
     expect(miss.doc).toContain('[image: dot]');
+    const limited = await files('<p><img src="a.png" alt="dot"></p>', {
+      loadImage: async () => { throw new ImportLimitError('Image exceeds limit.'); },
+    });
+    expect(limited.doc).toContain('[image: dot]');
   });
 
   it('puts a mermaid svg through the image loader', async () => {
