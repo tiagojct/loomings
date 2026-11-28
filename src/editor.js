@@ -2635,5 +2635,15 @@ async function offerScratchRecovery() {
   if (!(await loadFromLocation())) await offerScratchRecovery();
   updateStats(); updateCursorPos(); refreshStatusBar();
   view.focus();
-  registerServiceWorker(() => flashStatus('A new version of Loomings is ready; reload to use it'));
+  registerServiceWorker(async (worker) => {
+    let reload = false;
+    try {
+      reload = await ask('A new version of Loomings is ready. Reload now?');
+    } catch (_) {
+      return;
+    }
+    if (!reload) return;
+    navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
+    worker.postMessage({ type: 'SKIP_WAITING' });
+  });
 })();

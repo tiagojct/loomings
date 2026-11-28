@@ -13,6 +13,7 @@ import {
   assertImageBlobBytes, assertImageDataBytes, assertImageDimensions, assertSvgBytes,
   ImportLimitError, utf8Bytes, IMPORT_LIMITS,
 } from './import-limits.js';
+import { watchServiceWorkerRegistration } from './service-worker-registration.js';
 
 export const hasFileSystemAccess = typeof window !== 'undefined' && 'showOpenFilePicker' in window && 'showSaveFilePicker' in window;
 
@@ -943,13 +944,7 @@ export function registerServiceWorker(onUpdateReady) {
   // URL per version is a new cache key; same scope, so it replaces the
   // old registration.
   navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js?v=${encodeURIComponent(pkgVersion)}`).then((reg) => {
-    reg.addEventListener('updatefound', () => {
-      const worker = reg.installing;
-      if (!worker) return;
-      worker.addEventListener('statechange', () => {
-        if (worker.state === 'installed' && navigator.serviceWorker.controller) onUpdateReady?.();
-      });
-    });
+    watchServiceWorkerRegistration(reg, (worker) => onUpdateReady?.(worker));
   }).catch(() => {});
 }
 
