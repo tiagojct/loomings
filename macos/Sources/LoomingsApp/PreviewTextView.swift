@@ -3,6 +3,11 @@ import LoomingsPreview
 
 @MainActor
 final class PreviewTextView: NSTextView, NSTextViewDelegate {
+    private struct ImageTask {
+        let token: UUID
+        let operation: BlockOperation
+    }
+
     var onScroll: (() -> Void)?
 
     private(set) var blocks: [PreviewBlock] = []
@@ -10,7 +15,16 @@ final class PreviewTextView: NSTextView, NSTextViewDelegate {
     private var documentURL: URL?
     private var allowImagePaths = true
     private var imageCache: [String: NSImage] = [:]
-    private var imageTasks: Set<String> = []
+    private var imageTasks: [String: ImageTask] = [:]
+    private let imageQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+    var imageLoaderForTesting: ((String, URL?, Bool) -> PreviewImageResult)?
+    var imageTaskCountForTesting: Int { imageTasks.count }
+    var imageQueueOperationCountForTesting: Int { imageQueue.operationCount }
     private var scrollObserver: NSObjectProtocol?
     private let renderer = PreviewRenderer(producesHTML: false)
 
@@ -157,6 +171,7 @@ final class PreviewTextView: NSTextView, NSTextViewDelegate {
     }
 
     deinit {
+        imageQueue.cancelAllOperations()
         if let scrollObserver {
             NotificationCenter.default.removeObserver(scrollObserver)
         }
@@ -406,6 +421,7 @@ final class PreviewTextView: NSTextView, NSTextViewDelegate {
         let full = NSRange(location: 0, length: storage.length)
         let base = documentURL?.deletingLastPathComponent()
         let allowPaths = allowImagePaths
+        var requests: [String: (raw: String, cacheKey: String)] = [:]
         storage.enumerateAttribute(.loomingsImageURL, in: full) { [weak self] value, range, _ in
             guard let self, let raw = value as? String, !raw.isEmpty else { return }
             let key = PreviewImageLoader.cacheKey(raw, baseURL: base)
@@ -414,15 +430,30 @@ final class PreviewTextView: NSTextView, NSTextViewDelegate {
                 self.applyImage(image, raw: raw)
                 return
             }
-            let taskKey = "\(allowPaths)|\(key)"
-            guard !self.imageTasks.contains(taskKey) else { return }
-            self.imageTasks.insert(taskKey)
+            let taskKey = "\(allowPaths)\u{0}\(raw)\u{0}\(key)"
+            requests[taskKey] = (raw, key)
+        }
 
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let result = PreviewImageLoader.load(raw, baseURL: base, allowImagePaths: allowPaths)
+        let currentKeys = Set(requests.keys)
+        for taskKey in Array(imageTasks.keys) where !currentKeys.contains(taskKey) {
+            imageTasks.removeValue(forKey: taskKey)?.operation.cancel()
+        }
+
+        for (taskKey, request) in requests where imageTasks[taskKey] == nil {
+            let token = UUID()
+            let raw = request.raw
+            let key = request.cacheKey
+            let loader = imageLoaderForTesting
+            let operation = BlockOperation()
+            operation.addExecutionBlock { [weak self, weak operation] in
+                guard let operation, !operation.isCancelled else { return }
+                let result = loader?(raw, base, allowPaths)
+                    ?? PreviewImageLoader.load(raw, baseURL: base, allowImagePaths: allowPaths)
+                guard !operation.isCancelled else { return }
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.imageTasks.remove(taskKey)
+                    guard self.imageTasks[taskKey]?.token == token else { return }
+                    self.imageTasks.removeValue(forKey: taskKey)
                     guard self.allowImagePaths == allowPaths else { return }
                     switch result {
                     case .image(let image):
@@ -437,6 +468,8 @@ final class PreviewTextView: NSTextView, NSTextViewDelegate {
                     }
                 }
             }
+            imageTasks[taskKey] = ImageTask(token: token, operation: operation)
+            imageQueue.addOperation(operation)
         }
     }
 

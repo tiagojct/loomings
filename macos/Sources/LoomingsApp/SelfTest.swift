@@ -5,6 +5,7 @@ import LoomingsCitations
 import LoomingsDocuments
 import LoomingsEditor
 import LoomingsMarkdown
+import LoomingsPreview
 import LoomingsShare
 import LoomingsTeaching
 import PDFKit
@@ -16,6 +17,67 @@ private final class FailingHistoryRemovalFileManager: FileManager {
             code: 1,
             userInfo: [NSLocalizedDescriptionKey: "simulated history deletion failure"]
         )
+    }
+}
+
+private final class PreviewImageLoadGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private let result: PreviewImageResult
+    private var sources: [String] = []
+    private var active = 0
+    private var maximumActive = 0
+
+    init(result: PreviewImageResult) {
+        self.result = result
+    }
+
+    var startedSources: [String] { lock.withLock { sources } }
+    var activeCount: Int { lock.withLock { active } }
+    var maximumActiveCount: Int { lock.withLock { maximumActive } }
+
+    func load(_ raw: String, baseURL: URL?, allowImagePaths: Bool) -> PreviewImageResult {
+        lock.withLock {
+            sources.append(raw)
+            active += 1
+            maximumActive = max(maximumActive, active)
+        }
+        gate.wait()
+        lock.withLock { active -= 1 }
+        return result
+    }
+
+    func release(_ count: Int) {
+        for _ in 0..<count { gate.signal() }
+    }
+}
+
+private final class StalePreviewImageLoader: @unchecked Sendable {
+    private let lock = NSLock()
+    private let oldImage: NSImage
+    private let newImage: NSImage
+    private var calls = 0
+    let oldLoadStarted = DispatchSemaphore(value: 0)
+    let releaseOldLoad = DispatchSemaphore(value: 0)
+
+    init(oldImage: NSImage, newImage: NSImage) {
+        self.oldImage = oldImage
+        self.newImage = newImage
+    }
+
+    var callCount: Int { lock.withLock { calls } }
+
+    func load(_ raw: String, baseURL: URL?, allowImagePaths: Bool) -> PreviewImageResult {
+        let call = lock.withLock {
+            calls += 1
+            return calls
+        }
+        if call == 1 {
+            oldLoadStarted.signal()
+            releaseOldLoad.wait()
+            return .image(oldImage)
+        }
+        return .image(newImage)
     }
 }
 
@@ -1206,6 +1268,104 @@ enum SelfTest {
         _ = pump(timeout: 2) { controller.previewText.isEmpty }
         check(controller.previewText.isEmpty, "clearing the document clears the preview")
         controller.setViewMode(.write)
+
+        // 13c-2. Preview image loads are deduplicated, bounded and current.
+        do {
+            let imageDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("loomings-preview-images-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: imageDirectory,
+                withIntermediateDirectories: true
+            )
+            defer { try? FileManager.default.removeItem(at: imageDirectory) }
+            let documentURL = imageDirectory.appendingPathComponent("document.md")
+            let image = NSImage(size: NSSize(width: 20, height: 20))
+            image.accessibilityDescription = "gated image"
+            let sources = (0..<6).map { "./image-\($0).png" }
+            let source = (sources + [sources[0]])
+                .map { "![\($0)](\($0))" }
+                .joined(separator: "\n\n")
+            let preview = PreviewTextView()
+            let gate = PreviewImageLoadGate(result: .image(image))
+            preview.imageLoaderForTesting = { raw, baseURL, allowImagePaths in
+                gate.load(raw, baseURL: baseURL, allowImagePaths: allowImagePaths)
+            }
+            preview.render(source: source, documentURL: documentURL)
+            _ = pump(timeout: 5) { gate.startedSources.count >= 4 }
+            check(preview.imageTaskCountForTesting == 6, "six unique images keep six preview tasks")
+            check(preview.imageQueueOperationCountForTesting == 6, "the preview queue retains all six image operations")
+            check(gate.maximumActiveCount <= 4, "preview image loads run at most four at once")
+            gate.release(6)
+            _ = pump(timeout: 5) {
+                preview.imageTaskCountForTesting == 0 && gate.startedSources.count == 6
+            }
+            check(gate.startedSources.count == 6, "all six unique preview image sources start")
+            check(preview.imageTaskCountForTesting == 0, "completed preview image tasks are removed")
+            preview.render(source: source, documentURL: documentURL)
+            _ = pump(timeout: 0.2) { false }
+            check(gate.startedSources.count == 6, "unchanged preview images reuse the cache")
+
+            let pendingPreview = PreviewTextView()
+            let pendingGate = PreviewImageLoadGate(result: .image(image))
+            pendingPreview.imageLoaderForTesting = { raw, baseURL, allowImagePaths in
+                pendingGate.load(raw, baseURL: baseURL, allowImagePaths: allowImagePaths)
+            }
+            pendingPreview.render(
+                source: sources.map { "![\($0)](\($0))" }.joined(separator: "\n\n"),
+                documentURL: documentURL
+            )
+            _ = pump(timeout: 5) { pendingGate.startedSources.count >= 4 }
+            pendingPreview.render(source: "", documentURL: documentURL)
+            check(pendingPreview.imageTaskCountForTesting == 0, "removing preview images clears task tracking immediately")
+            pendingGate.release(6)
+            _ = pump(timeout: 5) { pendingGate.activeCount == 0 }
+            check(pendingGate.startedSources.count == 4, "cancelled pending preview images never start")
+
+            guard let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==") else {
+                throw CocoaError(.coderInvalidValue)
+            }
+            let stalePath = "./image.png"
+            try png.write(to: imageDirectory.appendingPathComponent("image.png"))
+            let oldImage = NSImage(size: NSSize(width: 11, height: 11))
+            oldImage.accessibilityDescription = "old image"
+            let newImage = NSImage(size: NSSize(width: 22, height: 22))
+            newImage.accessibilityDescription = "new image"
+            let staleLoader = StalePreviewImageLoader(oldImage: oldImage, newImage: newImage)
+            defer { staleLoader.releaseOldLoad.signal() }
+            let stalePreview = PreviewTextView()
+            stalePreview.imageLoaderForTesting = { raw, baseURL, allowImagePaths in
+                staleLoader.load(raw, baseURL: baseURL, allowImagePaths: allowImagePaths)
+            }
+            let staleSource = "![old](\(stalePath))"
+            stalePreview.render(source: staleSource, documentURL: documentURL)
+            _ = staleLoader.oldLoadStarted.wait(timeout: .now() + 5)
+            let oldKey = PreviewImageLoader.cacheKey(stalePath, baseURL: imageDirectory)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(60)],
+                ofItemAtPath: imageDirectory.appendingPathComponent("image.png").path
+            )
+            let changedKey = PreviewImageLoader.cacheKey(stalePath, baseURL: imageDirectory)
+            stalePreview.render(source: staleSource, documentURL: documentURL)
+            check(
+                pump(timeout: 5) {
+                    previewImageDescriptions(in: stalePreview).contains("new image")
+                },
+                "a changed preview image cache key loads the new image"
+            )
+            staleLoader.releaseOldLoad.signal()
+            _ = pump(timeout: 1) { false }
+            check(
+                previewImageDescriptions(in: stalePreview).contains("new image"),
+                "a stale preview image completion cannot replace the current image"
+            )
+            check(stalePreview.imageTaskCountForTesting == 0, "stale preview image tasks are removed")
+            check(
+                oldKey != changedKey,
+                "the stale image test changes the file cache key"
+            )
+        } catch {
+            check(false, "preview image loading checks (\(error.localizedDescription))")
+        }
 
         let longText = (0..<120).map { "Line \($0)\n\n" }.joined()
         editor.setText(longText)
