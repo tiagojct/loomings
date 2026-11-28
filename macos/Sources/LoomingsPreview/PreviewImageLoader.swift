@@ -9,6 +9,12 @@ public enum PreviewImageResult {
     case missing
 }
 
+public struct PreviewImageExportData: Sendable, Equatable {
+    public let pngData: Data
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+}
+
 /// Loads images for the native preview.
 ///
 /// The web app's CSP is `img-src 'self' data:`, so a document can never make
@@ -30,15 +36,81 @@ public enum PreviewImageLoader {
         maximumDataBytes: Int = PreviewImageLoader.maximumDataBytes,
         allowImagePaths: Bool = true
     ) -> PreviewImageResult {
+        switch imageSource(
+            raw,
+            baseURL: baseURL,
+            maximumFileBytes: maximumFileBytes,
+            maximumDataBytes: maximumDataBytes,
+            allowImagePaths: allowImagePaths
+        ) {
+        case .source(let source):
+            return decode(source)
+        case .blocked:
+            return .blocked
+        case .missing:
+            return .missing
+        }
+    }
+
+    /// Reads an image for export without creating any AppKit image objects.
+    public static func loadForExport(
+        _ raw: String,
+        baseURL: URL?,
+        maximumFileBytes: Int = PreviewImageLoader.maximumFileBytes,
+        maximumDataBytes: Int = PreviewImageLoader.maximumDataBytes,
+        allowImagePaths: Bool = true
+    ) -> PreviewImageExportData? {
+        guard case .source(let source) = imageSource(
+            raw,
+            baseURL: baseURL,
+            maximumFileBytes: maximumFileBytes,
+            maximumDataBytes: maximumDataBytes,
+            allowImagePaths: allowImagePaths
+        ), let cgImage = thumbnail(source) else {
+            return nil
+        }
+
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output as CFMutableData,
+            "public.png" as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return PreviewImageExportData(
+            pngData: output as Data,
+            pixelWidth: cgImage.width,
+            pixelHeight: cgImage.height
+        )
+    }
+
+    private enum ImageSourceResult {
+        case source(CGImageSource)
+        case blocked
+        case missing
+    }
+
+    private static func imageSource(
+        _ raw: String,
+        baseURL: URL?,
+        maximumFileBytes: Int,
+        maximumDataBytes: Int,
+        allowImagePaths: Bool
+    ) -> ImageSourceResult {
         if raw.lowercased().hasPrefix("data:image/") {
             guard let comma = raw.firstIndex(of: ",") else { return .missing }
             let encoded = raw[raw.index(after: comma)...]
             // Base64 is 4/3 the size of what it encodes; check before decoding.
             guard encoded.utf8.count <= maximumDataBytes / 3 * 4 + 4,
-                  let data = Data(base64Encoded: String(encoded)) else {
+                  let data = Data(base64Encoded: String(encoded)),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil) else {
                 return .missing
             }
-            return decode(CGImageSourceCreateWithData(data as CFData, nil))
+            return .source(source)
         }
 
         if !allowImagePaths || isRemote(raw) { return .blocked }
@@ -46,7 +118,8 @@ public enum PreviewImageLoader {
         guard let url = localURL(raw, baseURL: baseURL) else { return .missing }
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         guard let size, size <= maximumFileBytes else { return .missing }
-        return decode(CGImageSourceCreateWithURL(url as CFURL, nil))
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return .missing }
+        return .source(source)
     }
 
     /// The cache key for a source. For a local file it includes the
@@ -93,16 +166,8 @@ public enum PreviewImageLoader {
         return URL(fileURLWithPath: path, relativeTo: baseURL).standardizedFileURL
     }
 
-    private static func decode(_ source: CGImageSource?) -> PreviewImageResult {
-        guard let source, CGImageSourceGetCount(source) > 0 else { return .missing }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maximumPixels,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return .missing
-        }
+    private static func decode(_ source: CGImageSource) -> PreviewImageResult {
+        guard let cg = thumbnail(source) else { return .missing }
         // Point size follows the image's own density, as NSImage(contentsOf:)
         // did: a 144 dpi screenshot is half as wide in points as in pixels.
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -113,5 +178,15 @@ public enum PreviewImageLoader {
             size: NSSize(width: Double(cg.width) * scale, height: Double(cg.height) * scale)
         )
         return .image(image)
+    }
+
+    private static func thumbnail(_ source: CGImageSource) -> CGImage? {
+        guard CGImageSourceGetCount(source) > 0 else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixels,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }

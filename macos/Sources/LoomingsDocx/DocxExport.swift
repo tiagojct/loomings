@@ -1,4 +1,3 @@
-import AppKit
 import Foundation
 import LoomingsMarkdown
 import LoomingsPreview
@@ -341,27 +340,25 @@ private struct DocxWriter {
         let alt = plainText(node)
         let fallback = run("[image\(alt.isEmpty ? "" : ": " + alt)]", { var m = Marks(); m.italic = true; return m }())
         guard let raw = node.destination,
-              case .image(let picture) = PreviewImageLoader.load(
+              let picture = PreviewImageLoader.loadForExport(
                   raw,
                   baseURL: documentURL,
                   allowImagePaths: allowImagePaths
               ),
-              let tiff = picture.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]),
-              rep.pixelsWide > 0, rep.pixelsHigh > 0 else {
+              !picture.pngData.isEmpty,
+              picture.pixelWidth > 0, picture.pixelHeight > 0 else {
             return fallback
         }
         drawingId += 1
         let name = "image\(drawingId).png"
-        media.append((name, png))
+        media.append((name, picture.pngData))
         let id = addRelationship(
             type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
             target: "media/\(name)", external: false
         )
-        let scale = Double(rep.pixelsWide) > maxImageWidth ? maxImageWidth / Double(rep.pixelsWide) : 1
-        let cx = Int((Double(rep.pixelsWide) * scale * 9525).rounded())
-        let cy = Int((Double(rep.pixelsHigh) * scale * 9525).rounded())
+        let scale = Double(picture.pixelWidth) > maxImageWidth ? maxImageWidth / Double(picture.pixelWidth) : 1
+        let cx = Int((Double(picture.pixelWidth) * scale * 9525).rounded())
+        let cy = Int((Double(picture.pixelHeight) * scale * 9525).rounded())
         let description = escape(alt.isEmpty ? "image" : alt)
         return """
         <w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="\(cx)" cy="\(cy)"/>\

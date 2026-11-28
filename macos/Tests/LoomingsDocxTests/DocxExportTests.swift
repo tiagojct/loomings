@@ -146,6 +146,39 @@ private func export(_ markdown: String, bibliography: String = "") throws -> Pac
         #expect(document.contains("w:w=\"12240\""))
     }
 
+    @Test func embedsLocalAndDataURIImagesFromBackgroundExport() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("docx-img-io-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        try Data(base64Encoded: base64)!.write(to: folder.appendingPathComponent("dot.png"))
+        let markdown = """
+        ![local](dot.png)
+
+        ![inline](data:image/png;base64,\(base64))
+        """
+        let documentURL = folder.appendingPathComponent("doc.md")
+        let exported: (Bool, Data) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let data = DocxExport.data(
+                    markdown: markdown,
+                    documentURL: documentURL,
+                    paper: .a4
+                )
+                continuation.resume(returning: (Thread.isMainThread, data))
+            }
+        }
+
+        #expect(!exported.0)
+        let package = try Package(exported.1)
+        defer { package.remove() }
+        let listing = package.unzip(["-l"]).output
+        #expect(listing.contains("word/media/image1.png"))
+        #expect(listing.contains("word/media/image2.png"))
+        #expect(package.part("word/document.xml").components(separatedBy: "<w:drawing>").count - 1 == 2)
+    }
+
     @Test func blocksLocalImagesWhenPathsAreDisallowed() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("docx-untrusted-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

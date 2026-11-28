@@ -1818,25 +1818,129 @@ enum SelfTest {
 
         let queuedHTMLURL = folder.appendingPathComponent("queued.html")
         let queuedDocxURL = folder.appendingPathComponent("queued.docx")
-        let blockStarted = Date()
-        controller.blockExportQueueForTesting(0.5)
-        var queuedHTMLWritten = false
-        var queuedDocxWritten = false
-        controller.exportHTML(to: queuedHTMLURL) { queuedHTMLWritten = true }
-        controller.exportDocx(to: queuedDocxURL) { queuedDocxWritten = true }
-        check(!queuedHTMLWritten, "HTML completion waits for the export queue")
-        check(!queuedDocxWritten, "DOCX completion waits for the export queue")
+        let originalFamily = ThemeManager.shared.family
+        let originalBackground = ThemeManager.shared.resolved()?.colors.bg
+        let alternateFamily = ThemeManager.shared.library?.familyOrder.first { $0 != originalFamily }
+        defer { ThemeManager.shared.family = originalFamily }
+        let queueGateStarted = DispatchSemaphore(value: 0)
+        let queueGateRelease = DispatchSemaphore(value: 0)
+        var queueGateReleased = false
+        let releaseQueueGate = {
+            guard !queueGateReleased else { return }
+            queueGateReleased = true
+            queueGateRelease.signal()
+        }
+        defer { releaseQueueGate() }
+        controller.blockExportQueueForTesting(
+            started: queueGateStarted,
+            release: queueGateRelease
+        )
+        check(
+            queueGateStarted.wait(timeout: .now() + 5) == .success,
+            "the export queue gate starts"
+        )
+        var queuedHTMLCompletions = 0
+        var queuedDocxCompletions = 0
+        var queuedHTMLCompletedOnMain = false
+        var queuedDocxCompletedOnMain = false
+        controller.exportHTML(to: queuedHTMLURL) {
+            queuedHTMLCompletions += 1
+            queuedHTMLCompletedOnMain = Thread.isMainThread
+        }
+
+        let imageFolder = folder.appendingPathComponent("second-window", isDirectory: true)
+        let imagePNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")!
+        try FileManager.default.createDirectory(at: imageFolder, withIntermediateDirectories: true)
+        try imagePNG.write(to: imageFolder.appendingPathComponent("dot.png"))
+        let imageText = """
+        ![local](dot.png)
+
+        ![inline](data:image/png;base64,\(imagePNG.base64EncodedString()))
+        """
+        weak var closedAfterDispatch: EditorWindowController?
+        try autoreleasepool {
+            let (imageDocument, imageController) = try citationDocument(text: imageText, folder: imageFolder)
+            closedAfterDispatch = imageController
+            imageController.exportDocx(to: queuedDocxURL) {
+                queuedDocxCompletions += 1
+                queuedDocxCompletedOnMain = Thread.isMainThread
+            }
+            closeCitationDocument(imageDocument)
+        }
+        check(queuedHTMLCompletions == 0 && queuedDocxCompletions == 0, "export completions wait for the export queue")
+        check(originalBackground != nil && alternateFamily != nil, "the export palette can change during the wait")
+        if let alternateFamily {
+            ThemeManager.shared.family = alternateFamily
+        }
+        let changedBackground = ThemeManager.shared.resolved()?.colors.bg
+        check(
+            changedBackground != nil && changedBackground != originalBackground,
+            "the queued HTML export observes a changed palette"
+        )
+        check(pump(timeout: 0.2) { closedAfterDispatch == nil }, "closing after dispatch releases the export window")
+
         var mainQueueTickRan = false
         DispatchQueue.main.async { mainQueueTickRan = true }
-        let tickRanWhileBlocked = pump(timeout: 0.4) { mainQueueTickRan }
-            && Date().timeIntervalSince(blockStarted) < 0.5
-        check(tickRanWhileBlocked, "the main queue runs while exports wait")
+        check(pump(timeout: 2) { mainQueueTickRan }, "the main queue runs while exports wait")
+        check(queuedHTMLCompletions == 0, "HTML completion remains pending before queue release")
+        let secondWindowCompletedWhileBlocked = pump(timeout: 0.3) { queuedDocxCompletions > 0 }
+        check(!secondWindowCompletedWhileBlocked, "the second window waits on the shared export queue")
+        check(!FileManager.default.fileExists(atPath: queuedDocxURL.path), "the closed window has no DOCX before queue release")
+        check(pump(timeout: 2) { closedAfterDispatch == nil }, "the closed export window is released")
+
+        releaseQueueGate()
         check(
-            pump(timeout: 5) { queuedHTMLWritten && queuedDocxWritten },
+            pump(timeout: 5) { queuedHTMLCompletions == 1 && queuedDocxCompletions == 1 },
             "HTML and DOCX exports finish after the export queue unblocks"
+        )
+        var anotherMainTurnRan = false
+        DispatchQueue.main.async { anotherMainTurnRan = true }
+        check(pump(timeout: 2) { anotherMainTurnRan }, "completion callbacks settle after another main turn")
+        check(
+            queuedHTMLCompletions == 1 && queuedDocxCompletions == 1
+                && queuedHTMLCompletedOnMain && queuedDocxCompletedOnMain,
+            "both exports complete exactly once on the main thread"
         )
         check(FileManager.default.fileExists(atPath: queuedHTMLURL.path), "queued HTML export writes its file")
         check(FileManager.default.fileExists(atPath: queuedDocxURL.path), "queued DOCX export writes its file")
+        check(
+            unzippedList(of: queuedDocxURL).contains("word/media/image1.png")
+                && unzippedList(of: queuedDocxURL).contains("word/media/image2.png"),
+            "the closed window's DOCX embeds local and data-URI images"
+        )
+        let queuedHTML = (try? String(contentsOf: queuedHTMLURL, encoding: .utf8)) ?? ""
+        check(
+            originalBackground.map { queuedHTML.contains($0) } == true,
+            "HTML export keeps the palette captured before the theme change"
+        )
+
+        let failedWriteURL = folder.appendingPathComponent("missing-parent", isDirectory: true)
+            .appendingPathComponent("failed.docx")
+        var failedWriteCompletions = 0
+        var failedWriteCompletedOnMain = false
+        var failedWritePresentedBeforeCompletion = false
+        controller.exportDocx(to: failedWriteURL) {
+            failedWriteCompletions += 1
+            failedWriteCompletedOnMain = Thread.isMainThread
+            failedWritePresentedBeforeCompletion = controller.window?.attachedSheet != nil
+        }
+        check(
+            pump(timeout: 5) { failedWriteCompletions > 0 },
+            "a failed DOCX write still completes"
+        )
+        var failedWriteTurnRan = false
+        DispatchQueue.main.async { failedWriteTurnRan = true }
+        check(pump(timeout: 2) { failedWriteTurnRan }, "a failed write settles after another main turn")
+        check(
+            failedWriteCompletions == 1
+                && failedWriteCompletedOnMain
+                && failedWritePresentedBeforeCompletion,
+            "a failed write presents its error before one main-thread completion"
+        )
+        if let sheet = controller.window?.attachedSheet {
+            controller.window?.endSheet(sheet, returnCode: .cancel)
+        }
+        check(pump(timeout: 2) { controller.window?.attachedSheet == nil }, "the failed-write alert closes")
 
         let pdf = PDFDocument(data: controller.renderedPDFForTesting())?.string ?? ""
         check(pdf.contains("(Silva 2020)"), "the handout has the formatted citation")
@@ -2022,9 +2126,25 @@ enum SelfTest {
         }
         check(noted, "the deleted file gives a note")
         var written = false
-        controller.exportHTML(to: folder.appendingPathComponent("noted.html")) { written = true }
+        var fileExistedAtCompletion = false
+        var noStatusSheetAtCompletion = false
+        controller.showsExportStatusSheet = true
+        let notedHTMLURL = folder.appendingPathComponent("noted.html")
+        controller.exportHTML(to: notedHTMLURL) {
+            written = true
+            fileExistedAtCompletion = FileManager.default.fileExists(atPath: notedHTMLURL.path)
+            noStatusSheetAtCompletion = controller.window?.attachedSheet == nil
+        }
         check(pump { written }, "the export with a note ends")
         check(controller.exportStatus?.contains("refs.bib is missing") == true, "a report with a file note gives an export status")
+        check(
+            fileExistedAtCompletion && noStatusSheetAtCompletion && controller.window?.attachedSheet != nil,
+            "citation status appears after the completed HTML write"
+        )
+        if let sheet = controller.window?.attachedSheet {
+            controller.window?.endSheet(sheet, returnCode: .cancel)
+        }
+        check(pump(timeout: 2) { controller.window?.attachedSheet == nil }, "the citation status sheet closes")
 
         let failed = try citationDocument(text: citationText, folder: folder.appendingPathComponent("failed"))
         defer { closeCitationDocument(failed.0) }

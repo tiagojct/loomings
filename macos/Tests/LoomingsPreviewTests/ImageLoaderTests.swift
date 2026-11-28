@@ -128,6 +128,37 @@ struct ImageLoaderTests {
         }
     }
 
+    @Test("DOCX image decoding returns PNG data and dimensions off the main thread")
+    func docxImageDataUsesImageIO() async throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try pngData(width: 24, height: 12).write(to: dir.appendingPathComponent("local.png"))
+        let inlinePNG = pngData(width: 6, height: 4)
+        let inlineURI = "data:image/png;base64,\(inlinePNG.base64EncodedString())"
+
+        let decoded: (Bool, PreviewImageExportData?, PreviewImageExportData?) =
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let local = PreviewImageLoader.loadForExport("local.png", baseURL: dir)
+                    let inline = PreviewImageLoader.loadForExport(
+                        inlineURI,
+                        baseURL: nil,
+                        allowImagePaths: false
+                    )
+                    continuation.resume(returning: (Thread.isMainThread, local, inline))
+                }
+            }
+
+        let pngSignature = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        #expect(!decoded.0)
+        #expect(decoded.1?.pixelWidth == 24)
+        #expect(decoded.1?.pixelHeight == 12)
+        #expect(decoded.1?.pngData.starts(with: pngSignature) == true)
+        #expect(decoded.2?.pixelWidth == 6)
+        #expect(decoded.2?.pixelHeight == 4)
+        #expect(decoded.2?.pngData.starts(with: pngSignature) == true)
+    }
+
     @Test("An image edited on disk gets a new cache key")
     func cacheKeyFollowsFile() throws {
         let dir = try makeDirectory()

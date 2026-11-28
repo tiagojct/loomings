@@ -67,7 +67,7 @@ final class EditorWindowController: NSWindowController,
         label: "eu.tiagojacinto.loomings.preview",
         qos: .userInitiated
     )
-    private let exportQueue = DispatchQueue(
+    private static let exportQueue = DispatchQueue(
         label: "eu.tiagojacinto.loomings.export",
         qos: .userInitiated
     )
@@ -1767,13 +1767,11 @@ final class EditorWindowController: NSWindowController,
         Self.documentHTML(currentPage, palette: ThemeManager.shared.resolved())
     }
 
-    func blockExportQueueForTesting(_ seconds: TimeInterval) {
-        let started = DispatchSemaphore(value: 0)
-        exportQueue.async {
+    func blockExportQueueForTesting(started: DispatchSemaphore, release: DispatchSemaphore) {
+        Self.exportQueue.async {
             started.signal()
-            Thread.sleep(forTimeInterval: seconds)
+            release.wait()
         }
-        started.wait()
     }
 
     nonisolated private static func documentHTML(
@@ -1890,7 +1888,7 @@ final class EditorWindowController: NSWindowController,
     }
 
     func exportHTML(to url: URL, completion: (() -> Void)? = nil) {
-        let queue = exportQueue
+        let queue = Self.exportQueue
         let palette = ThemeManager.shared.resolved()
         withExportPage { [weak self] page, done in
             queue.async {
@@ -1917,7 +1915,7 @@ final class EditorWindowController: NSWindowController,
     }
 
     func exportDocx(to url: URL, completion: (() -> Void)? = nil) {
-        let queue = exportQueue
+        let queue = Self.exportQueue
         let paper = DocxExport.Paper.current
         withExportPage { [weak self] page, done in
             queue.async {
