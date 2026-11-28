@@ -1815,6 +1815,29 @@ enum SelfTest {
         let html = (try? String(contentsOf: htmlURL, encoding: .utf8)) ?? ""
         check(html.contains("(Silva 2020)") && !html.contains("[@silva2020]"), "the HTML export has the formatted citation")
         check(controller.exportStatus == nil, "the export gives no status when the report is ready")
+
+        let queuedHTMLURL = folder.appendingPathComponent("queued.html")
+        let queuedDocxURL = folder.appendingPathComponent("queued.docx")
+        let blockStarted = Date()
+        controller.blockExportQueueForTesting(0.5)
+        var queuedHTMLWritten = false
+        var queuedDocxWritten = false
+        controller.exportHTML(to: queuedHTMLURL) { queuedHTMLWritten = true }
+        controller.exportDocx(to: queuedDocxURL) { queuedDocxWritten = true }
+        check(!queuedHTMLWritten, "HTML completion waits for the export queue")
+        check(!queuedDocxWritten, "DOCX completion waits for the export queue")
+        var mainQueueTickRan = false
+        DispatchQueue.main.async { mainQueueTickRan = true }
+        let tickRanWhileBlocked = pump(timeout: 0.4) { mainQueueTickRan }
+            && Date().timeIntervalSince(blockStarted) < 0.5
+        check(tickRanWhileBlocked, "the main queue runs while exports wait")
+        check(
+            pump(timeout: 5) { queuedHTMLWritten && queuedDocxWritten },
+            "HTML and DOCX exports finish after the export queue unblocks"
+        )
+        check(FileManager.default.fileExists(atPath: queuedHTMLURL.path), "queued HTML export writes its file")
+        check(FileManager.default.fileExists(atPath: queuedDocxURL.path), "queued DOCX export writes its file")
+
         let pdf = PDFDocument(data: controller.renderedPDFForTesting())?.string ?? ""
         check(pdf.contains("(Silva 2020)"), "the handout has the formatted citation")
 

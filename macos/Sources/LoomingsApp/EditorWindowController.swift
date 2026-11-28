@@ -67,6 +67,10 @@ final class EditorWindowController: NSWindowController,
         label: "eu.tiagojacinto.loomings.preview",
         qos: .userInitiated
     )
+    private let exportQueue = DispatchQueue(
+        label: "eu.tiagojacinto.loomings.export",
+        qos: .userInitiated
+    )
 
     init(document: LoomingsDocument) {
         self.loomingsDocument = document
@@ -773,7 +777,7 @@ final class EditorWindowController: NSWindowController,
 
     /// One export, fixed when it starts: the page and the share link come from
     /// one text, and the writer can type during the wait.
-    private struct ExportPage {
+    private struct ExportPage: Sendable {
         let source: String
         /// The text of the share link: the source with the cited entries.
         let shareSource: String
@@ -809,7 +813,7 @@ final class EditorWindowController: NSWindowController,
     private func withExportPage(
         statusFirst: Bool = false,
         sharing: Bool = false,
-        _ body: @escaping (ExportPage) -> Void
+        _ body: @escaping (ExportPage, @escaping () -> Void) -> Void
     ) {
         let start = currentPage
         let started = Date()
@@ -825,11 +829,13 @@ final class EditorWindowController: NSWindowController,
             )
             let status = text.status ?? shared?.failure
             self.exportStatus = status
+            let done: () -> Void
             if statusFirst {
-                self.showExportStatus(status) { body(page) }
+                done = {}
+                self.showExportStatus(status) { body(page, done) }
             } else {
-                body(page)
-                self.showExportStatus(status)
+                done = { [weak self] in self?.showExportStatus(status) }
+                body(page, done)
             }
         }
         citations.exportText(
@@ -1758,15 +1764,27 @@ final class EditorWindowController: NSWindowController,
 
     /// With no report for the current text, the output has the literal keys.
     func renderedHTMLForTesting() -> String {
-        documentHTML(currentPage)
+        Self.documentHTML(currentPage, palette: ThemeManager.shared.resolved())
     }
 
-    private func documentHTML(_ page: ExportPage) -> String {
+    func blockExportQueueForTesting(_ seconds: TimeInterval) {
+        let started = DispatchSemaphore(value: 0)
+        exportQueue.async {
+            started.signal()
+            Thread.sleep(forTimeInterval: seconds)
+        }
+        started.wait()
+    }
+
+    nonisolated private static func documentHTML(
+        _ page: ExportPage,
+        palette: ResolvedPalette?
+    ) -> String {
         let rendered = PreviewRenderer().render(source: page.markdown, documentURL: page.documentURL)
         return PreviewHTMLExport.document(
             title: page.title,
             bodyHTML: rendered.html,
-            palette: ThemeManager.shared.resolved()
+            palette: palette
         )
     }
 
@@ -1872,12 +1890,21 @@ final class EditorWindowController: NSWindowController,
     }
 
     func exportHTML(to url: URL, completion: (() -> Void)? = nil) {
-        withExportPage { page in
-            defer { completion?() }
-            do {
-                try self.documentHTML(page).data(using: .utf8)?.write(to: url, options: .atomic)
-            } catch {
-                self.present(NSAlert(error: error))
+        let queue = exportQueue
+        let palette = ThemeManager.shared.resolved()
+        withExportPage { [weak self] page, done in
+            queue.async {
+                let result = Result {
+                    try Data(Self.documentHTML(page, palette: palette).utf8)
+                        .write(to: url, options: .atomic)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    if case .failure(let error) = result {
+                        self?.present(NSAlert(error: error))
+                    }
+                    completion?()
+                    done()
+                }
             }
         }
     }
@@ -1890,18 +1917,27 @@ final class EditorWindowController: NSWindowController,
     }
 
     func exportDocx(to url: URL, completion: (() -> Void)? = nil) {
-        withExportPage { page in
-            defer { completion?() }
-            let data = DocxExport.data(
-                markdown: page.markdown,
-                bibliographyMarkdown: page.bibliography,
-                documentURL: page.documentURL,
-                allowImagePaths: page.allowImagePaths
-            )
-            do {
-                try data.write(to: url, options: .atomic)
-            } catch {
-                self.present(NSAlert(error: error))
+        let queue = exportQueue
+        let paper = DocxExport.Paper.current
+        withExportPage { [weak self] page, done in
+            queue.async {
+                let result = Result {
+                    let data = DocxExport.data(
+                        markdown: page.markdown,
+                        bibliographyMarkdown: page.bibliography,
+                        documentURL: page.documentURL,
+                        paper: paper,
+                        allowImagePaths: page.allowImagePaths
+                    )
+                    try data.write(to: url, options: .atomic)
+                }
+                DispatchQueue.main.async { [weak self] in
+                    if case .failure(let error) = result {
+                        self?.present(NSAlert(error: error))
+                    }
+                    completion?()
+                    done()
+                }
             }
         }
     }
@@ -1911,20 +1947,23 @@ final class EditorWindowController: NSWindowController,
             return
         }
         let includeQR = EditorPreferences.printQRCode
-        withExportPage(sharing: includeQR) { page in
+        withExportPage(sharing: includeQR) { page, done in
             // No panel, so this run is not modal.
-            if Handout.writePDF(self.makeHandout(page, includeQR: includeQR), to: url) { return }
-            let alert = NSAlert()
-            alert.messageText = "The PDF could not be written."
-            alert.informativeText = "Check that the folder can be written to, then try again."
-            self.present(alert)
+            if !Handout.writePDF(self.makeHandout(page, includeQR: includeQR), to: url) {
+                let alert = NSAlert()
+                alert.messageText = "The PDF could not be written."
+                alert.informativeText = "Check that the folder can be written to, then try again."
+                self.present(alert)
+            }
+            done()
         }
     }
 
     @objc func printPreview(_ sender: Any?) {
         let includeQR = EditorPreferences.printQRCode
-        withExportPage(statusFirst: true, sharing: includeQR) { page in
+        withExportPage(statusFirst: true, sharing: includeQR) { page, done in
             self.print(page, includeQR: includeQR)
+            done()
         }
     }
 
