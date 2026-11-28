@@ -69,7 +69,7 @@ removed afterwards.
 | Spelling services, accessibility labels | Yes | Spelling remains enabled; AX labels checked |
 | Native preview: headings, inline, lists, quotes, code, rules | Yes | Preview fixtures and visual checks |
 | Tables and images | Yes | NSTextTable, async attachments, visual checks |
-| Linkify, typographer, URL sanitisation | Yes | Nine byte-for-byte web HTML fixtures |
+| Linkify, typographer, URL sanitisation | Yes | Twelve byte-for-byte web HTML fixtures |
 | Frontmatter omitted; raw HTML literal | Yes | Fixtures |
 | Relative images; missing images | Yes | Document-directory resolution; placeholder |
 | Source mapping and bidirectional split sync | Yes | Self-test |
@@ -90,9 +90,9 @@ removed afterwards.
 
 ## Verification
 
-- `swift test --package-path macos`: 88 tests pass.
-- `Loomings --self-test`: 93 checks pass, exit 0.
-- `npm test`: 189 tests pass; `npm run typecheck`: clean; `npm run build`: succeeds.
+- `swift test --package-path macos`: 348 tests pass.
+- `Loomings --self-test`: 614 checks pass, exit 0.
+- `npm test`: 1171 tests pass; `npm run typecheck`: clean; `npm run build`: succeeds.
 - Share interop runs the web decoder through Node from the Swift suite, and Swift
   decodes web-generated fixtures.
 - Visual checks: Pequod dark, Rosebud light, Goney dark, themed preview, line numbers,
@@ -212,11 +212,21 @@ decodes it from the rendered page instead).
 - macOS 15.8 is the only available environment. A newer macOS and Intel are untested and
   unavailable; Apple Silicon-only is intentional.
 
+## Stabilization completion (2026-11-28)
+
+P0, P1, and P2 are complete in the local repository.
+
+The web app now bounds preview, teaching, citation, and image work. Service-worker updates wait for user confirmation. Cache-write failures no longer reject successful responses.
+
+The native app now renders nested preview blocks correctly. Image loads are bounded and stale results are ignored. HTML and DOCX exports run on one shared background queue. DOCX image decoding uses ImageIO without main-actor AppKit access.
+
+Local build artifacts live in `dist/` and `macos/dist/Loomings.app`. No deployment or public release was made.
+
 ## Deferred
 
 - Developer ID signing, notarisation, Sparkle updates and public distribution are
   deferred as agreed. The current bundle must not be described as trusted distribution.
-- No web deployment was made for native-only work.
+- No web or macOS deployment was made. Public distribution remains deferred.
 
 ## Known gaps
 
@@ -232,6 +242,8 @@ decodes it from the rendered page instead).
    a megabyte per file.
 6. `.github/workflows/macos.yml` has not run yet and does not run the self-test, which
    needs a window server.
+7. Exact citation-mark mapping after multiple disjoint edits remains deferred.
+8. Browser-level service-worker update, confirmation, and reload flows were not automated.
 
 ## Changes in the audit pass
 
