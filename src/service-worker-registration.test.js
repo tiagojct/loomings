@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { watchServiceWorkerRegistration } from './service-worker-registration.js';
 
-function makeWorker() {
+function makeWorker(state = 'installing') {
   const listeners = new Map();
   return {
-    state: 'installing',
+    state,
     addEventListener: vi.fn((type, listener) => {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(listener);
@@ -16,10 +16,11 @@ function makeWorker() {
   };
 }
 
-function makeRegistration(installing = null) {
+function makeRegistration(installing = null, waiting = null) {
   const listeners = new Map();
   return {
     installing,
+    waiting,
     addEventListener(type, listener) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(listener);
@@ -93,5 +94,36 @@ describe('service worker registration watcher', () => {
     watchServiceWorkerRegistration(registration, onUpdateReady);
 
     expect(worker.addEventListener).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an already-waiting worker when the page has a controller', () => {
+    const worker = makeWorker('installed');
+    const onUpdateReady = vi.fn();
+
+    watchServiceWorkerRegistration(makeRegistration(null, worker), onUpdateReady);
+
+    expect(onUpdateReady).toHaveBeenCalledOnce();
+    expect(onUpdateReady).toHaveBeenCalledWith(worker);
+  });
+
+  it('does not report an already-waiting worker without a controller', () => {
+    vi.stubGlobal('navigator', { serviceWorker: { controller: null } });
+    const worker = makeWorker('installed');
+    const onUpdateReady = vi.fn();
+
+    watchServiceWorkerRegistration(makeRegistration(null, worker), onUpdateReady);
+
+    expect(onUpdateReady).not.toHaveBeenCalled();
+  });
+
+  it('reports an already-waiting worker only once across repeated observation', () => {
+    const worker = makeWorker('installed');
+    const registration = makeRegistration(null, worker);
+    const onUpdateReady = vi.fn();
+
+    watchServiceWorkerRegistration(registration, onUpdateReady);
+    watchServiceWorkerRegistration(registration, onUpdateReady);
+
+    expect(onUpdateReady).toHaveBeenCalledOnce();
   });
 });

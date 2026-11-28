@@ -41,6 +41,7 @@ import {
 import { shareUrl, payloadFromUrl, decodeDoc } from './share.js';
 import { createSession } from './session.js';
 import { saveAction } from './save-route.js';
+import { confirmServiceWorkerUpdate } from './service-worker-update.js';
 import { loadFileAfterConfirmation } from './load-file.js';
 import { openModal } from './modal.js';
 import { hasDiagrams, renderDiagrams, renderDiagramsInHtml } from './mermaid.js';
@@ -2635,15 +2636,11 @@ async function offerScratchRecovery() {
   if (!(await loadFromLocation())) await offerScratchRecovery();
   updateStats(); updateCursorPos(); refreshStatusBar();
   view.focus();
-  registerServiceWorker(async (worker) => {
-    let reload = false;
-    try {
-      reload = await ask('A new version of Loomings is ready. Reload now?');
-    } catch (_) {
-      return;
-    }
-    if (!reload) return;
-    navigator.serviceWorker.addEventListener('controllerchange', () => window.location.reload(), { once: true });
-    worker.postMessage({ type: 'SKIP_WAITING' });
+  registerServiceWorker((worker) => {
+    void confirmServiceWorkerUpdate(worker, 'A new version of Loomings is ready. Reload now?', {
+      confirm: ask,
+      serviceWorker: navigator.serviceWorker,
+      reload: () => window.location.reload(),
+    });
   });
 })();

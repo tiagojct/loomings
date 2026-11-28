@@ -1,4 +1,5 @@
 const watchedWorkers = new WeakSet();
+const reportedWorkers = new WeakSet();
 
 /**
  * Watch a registration and report its first installed worker when this page
@@ -7,19 +8,21 @@ const watchedWorkers = new WeakSet();
  * @param {(worker: ServiceWorker) => void} onUpdateReady
  */
 export function watchServiceWorkerRegistration(registration, onUpdateReady) {
+  const reportIfReady = (worker) => {
+    if (worker.state !== 'installed' || !navigator.serviceWorker.controller || reportedWorkers.has(worker)) return;
+    reportedWorkers.add(worker);
+    onUpdateReady(worker);
+  };
+
   const observeInstalling = () => {
     const worker = registration.installing;
     if (!worker || watchedWorkers.has(worker)) return;
     watchedWorkers.add(worker);
-
-    let reported = false;
-    worker.addEventListener('statechange', () => {
-      if (reported || worker.state !== 'installed' || !navigator.serviceWorker.controller) return;
-      reported = true;
-      onUpdateReady(worker);
-    });
+    worker.addEventListener('statechange', () => reportIfReady(worker));
+    reportIfReady(worker);
   };
 
   registration.addEventListener('updatefound', observeInstalling);
+  if (navigator.serviceWorker.controller && registration.waiting) reportIfReady(registration.waiting);
   observeInstalling();
 }
