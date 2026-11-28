@@ -7,6 +7,7 @@ import {
   saveScratch, readScratch, clearScratch,
   openHandle, openFile, openRecent, saveFile, saveFileAs, forgetFile, adoptFileHandle, hasFileHandle, downloadMarkdown,
   initDragDrop, listCitationFiles, saveCitationFile, deleteCitationFile, decodeCitationBytes, refreshCitationFiles,
+  pickCitationFile,
 } from './browser.js';
 import { ImportLimitError, IMPORT_LIMITS } from './import-limits.js';
 
@@ -631,6 +632,16 @@ describe('citation files', () => {
     for (const f of await listCitationFiles()) await deleteCitationFile(f.name);
   });
 
+  function prepareCitationPicker(win, file) {
+    const input = win.document.createElement('input');
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    vi.spyOn(input, 'click').mockImplementation(() => {
+      input.dispatchEvent(new win.Event('change'));
+    });
+    vi.spyOn(win.document, 'createElement').mockReturnValue(input);
+    return input;
+  }
+
   it('saves, lists and deletes', async () => {
     await saveCitationFile({ name: 'refs.bib', kind: 'bib', text: '@a{}' });
     await saveCitationFile({ name: 'x.csl', kind: 'csl', text: '<style/>' });
@@ -770,6 +781,84 @@ describe('citation files', () => {
 
     expect(await saveCitationFile({ name: 'fifth.bib', kind: 'bib', text: 'x' })).toBe(false);
     expect((await listCitationFiles()).map(({ name, text }) => [name, text])).toEqual(before);
+  });
+
+  it('rejects a picked citation when it would exceed the library limit', async () => {
+    const text = 'x'.repeat(IMPORT_LIMITS.citationFileBytes);
+    for (let i = 0; i < 4; i += 1) {
+      expect(await saveCitationFile({ name: `picker-${i}.bib`, kind: 'bib', text })).toBe(true);
+    }
+
+    const win = new Window();
+    const previous = globalThis.document;
+    globalThis.document = win.document;
+    const input = prepareCitationPicker(win, {
+      name: 'picker-fifth.bib',
+      size: 1,
+      arrayBuffer: async () => new TextEncoder().encode('x').buffer,
+    });
+    try {
+      await expect(pickCitationFile()).rejects.toBeInstanceOf(ImportLimitError);
+    } finally {
+      input.click.mockRestore();
+      win.document.createElement.mockRestore();
+      globalThis.document = previous;
+    }
+  });
+
+  it('keeps concurrent citation saves within the library limit', async () => {
+    const text = 'x'.repeat(IMPORT_LIMITS.citationFileBytes);
+    for (let i = 0; i < 3; i += 1) {
+      expect(await saveCitationFile({ name: `base-${i}.bib`, kind: 'bib', text })).toBe(true);
+    }
+
+    const results = await Promise.all([
+      saveCitationFile({ name: 'concurrent-a.bib', kind: 'bib', text }),
+      saveCitationFile({ name: 'concurrent-b.bib', kind: 'bib', text }),
+    ]);
+
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await listCitationFiles()).toHaveLength(4);
+  });
+
+  it('rejects a picked citation whose decoded text exceeds the per-file limit', async () => {
+    const win = new Window();
+    const previous = globalThis.document;
+    globalThis.document = win.document;
+    const bytes = new Uint8Array((IMPORT_LIMITS.citationFileBytes / 2) + 1).fill(0xe9);
+    const arrayBuffer = vi.fn(async () => bytes.buffer);
+    const input = prepareCitationPicker(win, {
+      name: 'decoded-too-large.bib',
+      size: bytes.byteLength,
+      arrayBuffer,
+    });
+    try {
+      await expect(pickCitationFile()).rejects.toBeInstanceOf(ImportLimitError);
+      expect(arrayBuffer).toHaveBeenCalledOnce();
+      expect(await listCitationFiles()).toEqual([]);
+    } finally {
+      input.click.mockRestore();
+      win.document.createElement.mockRestore();
+      globalThis.document = previous;
+    }
+  });
+
+  it('returns null when picking a citation fails for an ordinary read error', async () => {
+    const win = new Window();
+    const previous = globalThis.document;
+    globalThis.document = win.document;
+    const input = prepareCitationPicker(win, {
+      name: 'unreadable.bib',
+      size: 1,
+      arrayBuffer: async () => { throw new Error('read failed'); },
+    });
+    try {
+      await expect(pickCitationFile()).resolves.toBeNull();
+    } finally {
+      input.click.mockRestore();
+      win.document.createElement.mockRestore();
+      globalThis.document = previous;
+    }
   });
 
   it('omits oversized legacy citation records from the library', async () => {

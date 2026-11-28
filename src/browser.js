@@ -526,8 +526,8 @@ export async function deleteDocument(id) {
 // ==========================
 //  Citation files (.bib and .csl) kept in this browser
 //  Key `citation-file:<name>`. A record is {name, kind, text, handle?,
-//  encodingNote?, saved}. Every call is contained: a failure gives an
-//  empty list or false, never a rejection.
+//  encodingNote?, saved}. Listing and storage failures are contained.
+//  Picker imports reject with ImportLimitError when a configured limit fails.
 // ==========================
 
 const CITATION_PREFIX = 'citation-file:';
@@ -593,48 +593,96 @@ export async function listCitationFiles() {
 }
 
 /**
+ * Stores one citation in a single transaction. The transaction reads the
+ * current library before checking capacity and writing, so concurrent saves
+ * cannot both consume the same remaining space.
+ *
  * @param {{name: string, kind: 'bib'|'csl', text: string, handle?: any, encodingNote?: boolean}} file
- * @returns {Promise<boolean>} false when the write failed
+ * @returns {Promise<void>}
+ */
+async function storeCitationFile({ name, kind, text, handle, encodingNote }) {
+  assertCitationFileBytes(name, utf8Bytes(text));
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const req = store.getAll(IDBKeyRange.bound(CITATION_PREFIX, CITATION_PREFIX + '\uffff'));
+    /** @type {unknown} */
+    let failure = null;
+    req.onsuccess = () => {
+      try {
+        const all = req.result ?? [];
+        const lower = name.toLowerCase();
+        const otherBytes = all.reduce((total, old) => {
+          if (
+            !old
+            || typeof old.name !== 'string'
+            || old.name.toLowerCase() === lower
+            || typeof old.text !== 'string'
+          ) return total;
+          return total + utf8Bytes(old.text);
+        }, 0);
+        assertCitationLibraryBytes(otherBytes + utf8Bytes(text));
+
+        /** @type {any} */
+        const record = { name, kind, text, saved: Date.now() };
+        if (handle) record.handle = handle;
+        if (encodingNote) record.encodingNote = true;
+        try {
+          store.put(record, CITATION_PREFIX + name);
+        } catch (err) {
+          // A handle the browser cannot clone: keep the text without it.
+          if (!handle) throw err;
+          delete record.handle;
+          store.put(record, CITATION_PREFIX + name);
+        }
+        // Keep case-insensitive replacement atomic with the new write.
+        for (const old of all) {
+          if (
+            old
+            && typeof old.name === 'string'
+            && old.name !== name
+            && old.name.toLowerCase() === lower
+          ) store.delete(CITATION_PREFIX + old.name);
+        }
+      } catch (err) {
+        failure = err;
+        tx.abort();
+      }
+    };
+    req.onerror = () => {
+      failure = req.error || new Error('Citation library read failed');
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(failure || tx.error || new Error('Citation library write failed'));
+    tx.onabort = () => reject(failure || tx.error || new Error('Citation library write aborted'));
+  });
+}
+
+/**
+ * Import callers preserve limit errors while containing ordinary storage errors.
+ *
+ * @param {{name: string, kind: 'bib'|'csl', text: string, handle?: any, encodingNote?: boolean}} file
+ * @returns {Promise<boolean>}
+ */
+async function saveImportedCitationFile(file) {
+  try {
+    await storeCitationFile(file);
+    return true;
+  } catch (err) {
+    if (err instanceof ImportLimitError) throw err;
+    return false;
+  }
+}
+
+/**
+ * @param {{name: string, kind: 'bib'|'csl', text: string, handle?: any, encodingNote?: boolean}} file
+ * @returns {Promise<boolean>} false when storage fails or an import limit is reached
+ * Import callers surface limit failures as ImportLimitError; this public API returns false.
  */
 export async function saveCitationFile({ name, kind, text, handle, encodingNote }) {
   try {
-    const bytes = utf8Bytes(text);
-    assertCitationFileBytes(name, bytes);
-    const lower = name.toLowerCase();
-    const all = await idbValuesWithPrefix(CITATION_PREFIX);
-    const otherBytes = all.reduce((total, old) => {
-      if (
-        !old
-        || typeof old.name !== 'string'
-        || old.name.toLowerCase() === lower
-        || typeof old.text !== 'string'
-      ) return total;
-      return total + utf8Bytes(old.text);
-    }, 0);
-    assertCitationLibraryBytes(otherBytes + bytes);
-
-    /** @type {any} */
-    const record = { name, kind, text, saved: Date.now() };
-    if (handle) record.handle = handle;
-    if (encodingNote) record.encodingNote = true;
-    try {
-      await idbSet(CITATION_PREFIX + name, record);
-    } catch (err) {
-      // A handle the browser cannot clone: keep the text without it.
-      if (!handle) throw err;
-      delete record.handle;
-      await idbSet(CITATION_PREFIX + name, record);
-    }
-    // Names are equal when they differ only in case: remove the old record
-    // only after the new one is written.
-    for (const old of all) {
-      if (
-        old
-        && typeof old.name === 'string'
-        && old.name !== name
-        && old.name.toLowerCase() === lower
-      ) await idbDelete(CITATION_PREFIX + old.name);
-    }
+    await storeCitationFile({ name, kind, text, handle, encodingNote });
     return true;
   } catch (_) {
     return false;
@@ -674,7 +722,8 @@ export async function refreshCitationFiles() {
 /**
  * Lets the user pick a .bib or .csl file and stores it.
  * @returns {Promise<{name: string, kind: 'bib'|'csl', text: string, encodingNote: boolean, stored: boolean}|null>}
- *   null on cancel, on a wrong file type or when the read failed. stored is false when the write failed.
+ *   null on cancel, wrong type, or ordinary picker/read failure. Rejects with ImportLimitError
+ *   when file or library limits fail. stored is false when storage fails.
  */
 export async function pickCitationFile() {
   try {
@@ -707,7 +756,7 @@ export async function pickCitationFile() {
     const kind = citationKind(file.name);
     if (!kind) return null;
     const { text, encodingNote } = await readCitationFile(file);
-    const stored = await saveCitationFile({ name: file.name, kind, text, handle, encodingNote });
+    const stored = await saveImportedCitationFile({ name: file.name, kind, text, handle, encodingNote });
     return { name: file.name, kind, text, encodingNote, stored };
   } catch (err) {
     if (err instanceof ImportLimitError) throw err;
@@ -878,7 +927,7 @@ export function initDragDrop(onFile, onFail, onCitationFile) {
           if (handle && handle.kind !== 'file') handle = null;
         }
         const { text, encodingNote } = await readCitationFile(handle ? await handle.getFile() : first);
-        const stored = await saveCitationFile({ name: first.name, kind, text, handle, encodingNote });
+        const stored = await saveImportedCitationFile({ name: first.name, kind, text, handle, encodingNote });
         onCitationFile({ name: first.name, kind, text, encodingNote, stored });
         return;
       }
