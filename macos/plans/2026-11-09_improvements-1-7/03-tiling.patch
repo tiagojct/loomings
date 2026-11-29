@@ -1,0 +1,226 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index beeff45..7088875 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -32,6 +32,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+ ### Changed (native macOS app, window and library)
+ 
++- A window can be 560 pt wide (it was 640), so it fits a half-screen tile on
++  a 1280 pt display. A window narrower than 640 pt hides its title, and the
++  tools stay in the title bar.
++- In Split, the divider stops 200 pt from each edge, and a window that gets
++  narrower keeps 200 pt for each pane.
+ - The library table of the References tab shows the focus ring when it has
+   the keys.
+ - JetBrains Mono has its Bold, Italic and Bold Italic files, and Source Serif 4
+diff --git a/CLAUDE.md b/CLAUDE.md
+index b139331..c6d2dec 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -354,7 +354,16 @@ Stage 2 decisions worth preserving:
+   `ToolbarIconButton`s: one symbol size and weight in
+   equal 28 pt cells, so the row lines up whatever each glyph's shape. New,
+   Open and Save were removed from the bar; they stay in the File menu. The
+-  window minimum is 640 pt wide so nothing overflows into the chevron.
++  window minimum is 560 pt wide (`minimumWindowWidth`), for a half-screen
++  tile on a 1280 pt display. Below 640 pt (`titleWidth`) the window hides its
++  title, so nothing overflows into the chevron. In Split each pane keeps
++  200 pt (`minimumPaneWidth`): `splitView(_:constrainSplitPosition:ofSubviewAt:)`
++  limits a drag and `setPosition`, and `windowDidResize` puts the divider
++  back after a window gets narrower. Do not call `setPosition` from
++  `splitViewDidResizeSubviews`: it posts that notification again (a stack
++  overflow), and it arrives with frames that are not final. Do not add
++  `constrainMinCoordinate`, `constrainMaxCoordinate` or
++  `resizeSubviewsWithOldSize`: with them the split view leaves Auto Layout.
+   `ThemedScroller` paints legacy scroller tracks with the document ground.
+ - The teaching report runs as the editor's companion analysis
+   (`EditorController.companionAnalysis`): on its own queue beside the parse,
+diff --git a/macos/Sources/LoomingsApp/EditorWindowController.swift b/macos/Sources/LoomingsApp/EditorWindowController.swift
+index 5fadee3..74ddf81 100644
+--- a/macos/Sources/LoomingsApp/EditorWindowController.swift
++++ b/macos/Sources/LoomingsApp/EditorWindowController.swift
+@@ -68,6 +68,14 @@ final class EditorWindowController: NSWindowController,
+         qos: .userInitiated
+     )
+ 
++    /// The least width of a window.
++    static let minimumWindowWidth: CGFloat = 560
++    /// A window narrower than this hides its title: the centred mode switch
++    /// and the tools need the room.
++    static let titleWidth: CGFloat = 640
++    /// The least width of the editor pane and of the right column in Split.
++    static let minimumPaneWidth: CGFloat = 200
++
+     init(document: LoomingsDocument) {
+         self.loomingsDocument = document
+ 
+@@ -77,8 +85,9 @@ final class EditorWindowController: NSWindowController,
+             backing: .buffered,
+             defer: false
+         )
+-        // The title, the centred mode switch and three tools fit from 640 pt.
+-        window.minSize = NSSize(width: 640, height: 360)
++        // A half-screen tile on a 1280 pt display is about 626 pt wide. Below
++        // `titleWidth` the title leaves the title bar, so the controls still fit.
++        window.minSize = NSSize(width: EditorWindowController.minimumWindowWidth, height: 360)
+         // The tab setting of System Settings decides; the tab bar's + asks the
+         // app for a new window (`newWindowForTab`).
+         window.tabbingMode = .automatic
+@@ -103,6 +112,7 @@ final class EditorWindowController: NSWindowController,
+             alert.beginSheetModal(for: window)
+         }
+         configureToolbar()
++        applyTitleVisibility()
+         wireEditorCallbacks()
+ 
+         scrollView.onOpenFiles = { urls in
+@@ -198,6 +208,8 @@ final class EditorWindowController: NSWindowController,
+     }
+ 
+     func windowDidResize(_ notification: Notification) {
++        applyTitleVisibility()
++        keepPaneWidths()
+         applyColumnWidth()
+         layoutPreview()
+         lineRuler.needsDisplay = true
+@@ -1278,6 +1290,46 @@ final class EditorWindowController: NSWindowController,
+         layoutPreview()
+     }
+ 
++    /// The divider stops where a pane would be narrower than `minimumPaneWidth`.
++    /// AppKit asks for a drag and for `setPosition`. This method is the one
++    /// divider method that an Auto Layout split view accepts.
++    func splitView(_ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
++        guard viewMode == .split else { return proposedPosition }
++        let least = Self.minimumPaneWidth
++        let most = splitView.bounds.width - splitView.dividerThickness - least
++        guard most >= least else { return proposedPosition }
++        return min(max(proposedPosition, least), most)
++    }
++
++    /// A window that gets narrower can squeeze a pane: AppKit does not ask the
++    /// method above for that. This puts the divider back inside its limits.
++    private func keepPaneWidths() {
++        guard viewMode == .split, !scrollView.isHidden, !rightColumn.isHidden else { return }
++        // The panes must have the frames of the new window size first.
++        containerView.layoutSubtreeIfNeeded()
++        let position = scrollView.frame.width
++        let wanted = splitView(splitView, constrainSplitPosition: position, ofSubviewAt: 0)
++        if abs(wanted - position) >= 1 {
++            splitView.setPosition(wanted, ofDividerAt: 0)
++        }
++    }
++
++    /// The title shows only in a window that has room for it.
++    private func applyTitleVisibility() {
++        guard let window else { return }
++        let wanted: NSWindow.TitleVisibility = window.frame.width < Self.titleWidth ? .hidden : .visible
++        if window.titleVisibility != wanted {
++            window.titleVisibility = wanted
++        }
++    }
++
++    var isTitleHiddenForTesting: Bool { window?.titleVisibility == .hidden }
++    /// True when no toolbar item went into the overflow menu.
++    var toolbarFitsForTesting: Bool {
++        guard let toolbar = window?.toolbar else { return false }
++        return toolbar.visibleItems?.count == toolbar.items.count
++    }
++
+     // MARK: - File sidebar
+ 
+     @objc func toggleSidebar(_ sender: Any?) {
+diff --git a/macos/Sources/LoomingsApp/SelfTest.swift b/macos/Sources/LoomingsApp/SelfTest.swift
+index d198c69..858f2c1 100644
+--- a/macos/Sources/LoomingsApp/SelfTest.swift
++++ b/macos/Sources/LoomingsApp/SelfTest.swift
+@@ -1282,6 +1282,7 @@ enum SelfTest {
+         document.close()
+ 
+         checkCitations(check)
++        checkTiling(check)
+ 
+         if failures.isEmpty {
+             print("SELFTEST PASS")
+@@ -1345,6 +1346,69 @@ enum SelfTest {
+         return (document, controller)
+     }
+ 
++    /// A half-screen tile: the window goes down to 560 pt, the title leaves the
++    /// title bar below 640 pt, and the divider keeps 200 pt for each pane.
++    private static func checkTiling(_ check: (Bool, String) -> Void) {
++        let document = LoomingsDocument()
++        document.notesRecentDocuments = false
++        NSDocumentController.shared.addDocument(document)
++        document.makeWindowControllers()
++        defer {
++            document.updateChangeCount(.changeCleared)
++            document.close()
++        }
++        guard let controller = document.windowControllers.first as? EditorWindowController,
++              let window = controller.window else {
++            check(false, "could not create the tiling window")
++            return
++        }
++        controller.showWindow(nil)
++        func resize(_ width: CGFloat) {
++            window.setContentSize(NSSize(width: width, height: 500))
++            controller.layoutNowForTesting()
++            _ = pump(timeout: 0.2) { false }
++        }
++        func widths() -> (editor: CGFloat, right: CGFloat) {
++            controller.layoutNowForTesting()
++            return controller.columnWidthsForTesting
++        }
++        check(window.minSize.width == 560, "a window can be 560 pt wide: \(window.minSize.width)")
++        resize(900)
++        check(!controller.isTitleHiddenForTesting, "a wide window shows its title")
++        resize(600)
++        check(controller.isTitleHiddenForTesting, "a window narrower than 640 pt hides its title")
++        check(controller.toolbarFitsForTesting, "the tools fit at 600 pt")
++        resize(560)
++        check(controller.toolbarFitsForTesting, "the tools fit at 560 pt")
++        resize(640)
++        check(!controller.isTitleHiddenForTesting, "the title comes back at 640 pt")
++        check(controller.toolbarFitsForTesting, "the tools fit at 640 pt with the title")
++
++        resize(900)
++        controller.setViewMode(.split)
++        check(pump(timeout: 2) { abs(widths().editor - widths().right) < 3 }, "Split starts in the middle: \(widths())")
++        controller.moveDividerForTesting(toFraction: 0.05)
++        check(widths().editor >= 199, "the divider leaves 200 pt for the editor: \(widths())")
++        controller.moveDividerForTesting(toFraction: 0.95)
++        check(widths().right >= 199, "the divider leaves 200 pt for the right column: \(widths())")
++        controller.moveDividerForTesting(toFraction: 0.05)
++        resize(560)
++        check(
++            pump(timeout: 2) { widths().editor >= 199 && widths().right >= 199 },
++            "a narrower window keeps 200 pt for each pane: \(widths())"
++        )
++        controller.moveDividerForTesting(toFraction: 0.95)
++        resize(900)
++        resize(560)
++        check(
++            pump(timeout: 2) { widths().editor >= 199 && widths().right >= 199 },
++            "a narrower window keeps the right column too: \(widths())"
++        )
++        controller.setViewMode(.write)
++        _ = pump(timeout: 0.2) { false }
++        check(widths().right == 0 || !controller.isPreviewVisible, "Write gives the editor the whole window again")
++    }
++
+     private static func closeCitationDocument(_ document: LoomingsDocument) {
+         document.updateChangeCount(.changeCleared)
+         document.close()
+@@ -2479,8 +2543,8 @@ enum SelfTest {
+         controller.toggleProjectorMode(nil)
+         check(view.rowHeightForTesting > height, "projector mode gives taller rows")
+         check(view.rowsForTesting.map(\.key) == ["nobody", "silva2020"], "projector mode keeps the rows")
+-        check(controller.window?.minSize.width == 640, "the minimum width stays")
+-        controller.window?.setContentSize(NSSize(width: 640, height: 400))
++        check(controller.window?.minSize.width == 560, "the minimum width stays")
++        controller.window?.setContentSize(NSSize(width: 560, height: 400))
+         controller.layoutNowForTesting()
+         view.layoutSubtreeIfNeeded()
+         check(view.tableForTesting.bounds.width > 100, "the table has room at the minimum width")

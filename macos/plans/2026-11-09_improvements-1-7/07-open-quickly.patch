@@ -1,0 +1,619 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 5804638..3984918 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -24,6 +24,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ - The text's context menu has Insert Citation when the document has a
+   library. It shows the library in a popover at the caret, with a filter:
+   Return or a click inserts the marked entry, Escape closes it.
++- File > Open Quickly (Option-Command-O) opens a file by its name. The list
++  has the recent documents, the shelf documents and, when the sidebar is on
++  in Settings, the files of the sidebar's folder, four levels down. The
++  filter does not read accents or case.
+ 
+ ### Changed (native macOS app, sidebar)
+ 
+diff --git a/CLAUDE.md b/CLAUDE.md
+index ff23eb7..d1620b8 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -325,6 +325,14 @@ Stage 2 decisions worth preserving:
+   stay in the field; the owner gives the rows for the typed text. The Insert
+   Citation popover uses it (`showCitationPicker`, rows from
+   `CitationCompletion.matches`, a pick goes through `insertCitation(key:)`).
++- Open Quickly: `QuickOpen` (`LoomingsDocuments`, tested) has the rules: which
++  files are in the list, their order and the match. `QuickOpenPanel` is the
++  window, with a `FilterListView`. `AppDelegate.showQuickOpen` shows the
++  recent documents at once and reads the folder and the shelf on another
++  queue, with a token. The folder is the folder of the window's sidebar, and
++  only when `EditorPreferences.sidebarEnabled`. The home folder, `/` and
++  `/Users` are read with no sub-folders, so macOS does not ask for access to
++  Documents or Desktop.
+ - `applyViewMode` gives the keys to what the mode shows: the editor in Write,
+   the preview page in Preview. Split takes them back from the preview and
+   leaves them in the library.
+diff --git a/macos/Sources/LoomingsApp/AppDelegate.swift b/macos/Sources/LoomingsApp/AppDelegate.swift
+index 03c7ce4..25ce3b0 100644
+--- a/macos/Sources/LoomingsApp/AppDelegate.swift
++++ b/macos/Sources/LoomingsApp/AppDelegate.swift
+@@ -237,6 +237,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
+             keyEquivalent: "o"
+         )
+ 
++        let quickly = NSMenuItem(
++            title: "Open Quickly\u{2026}",
++            action: #selector(openQuickly(_:)),
++            keyEquivalent: "o"
++        )
++        quickly.keyEquivalentModifierMask = [.command, .option]
++        quickly.target = self
++        menu.addItem(quickly)
++
+         let recent = NSMenu(title: "Open Recent")
+         recent.delegate = self
+         recentMenu = recent
+@@ -1356,6 +1365,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
+         }
+     }
+ 
++    // MARK: Open Quickly
++
++    private lazy var quickOpen: QuickOpenPanel = {
++        let panel = QuickOpenPanel()
++        panel.onOpen = { [weak self] item in self?.openQuickItem(item) }
++        return panel
++    }()
++    /// The folder of the list that shows, for the sidebar of the next window.
++    private var quickOpenFolder: URL?
++    /// One number for each `showQuickOpen`: an older folder read is dropped.
++    private var quickOpenToken = 0
++    /// Takes the picked item in the place of the open (tests).
++    var quickOpenForTesting: ((QuickOpenItem) -> Void)?
++    var quickOpenPanelForTesting: QuickOpenPanel { quickOpen }
++
++    /// File > Open Quickly: the recent documents, the files of the sidebar's
++    /// folder and the shelf documents, by name. The folder is in the list only
++    /// when the sidebar is on in Settings.
++    @objc func openQuickly(_ sender: Any?) {
++        let controller = (NSApp.mainWindow ?? NSApp.keyWindow)?.windowController as? EditorWindowController
++        let folder = EditorPreferences.sidebarEnabled
++            ? (controller?.quickOpenFolder ?? EditorPreferences.sidebarFolder)
++            : nil
++        showQuickOpen(
++            folder: folder,
++            recents: NSDocumentController.shared.recentDocumentURLs,
++            over: controller?.window
++        )
++    }
++
++    /// Shows the panel at once with the recent documents. The folder and the
++    /// shelf are read on another queue and added when they are ready. `shelf`
++    /// is nil for the shelf on the disk.
++    func showQuickOpen(folder: URL?, recents: [URL], shelf given: [(url: URL, title: String)]? = nil, over window: NSWindow?) {
++        quickOpenToken += 1
++        let token = quickOpenToken
++        quickOpenFolder = folder
++        let home = FileManager.default.homeDirectoryForCurrentUser
++        quickOpen.show(
++            items: QuickOpen.items(folder: nil, folderFiles: [], shelf: [], recents: recents, home: home),
++            over: window,
++            palette: ThemeManager.shared.resolved()
++        )
++        DispatchQueue.global(qos: .userInitiated).async {
++            let shelf = given ?? Self.shelfFiles()
++            let files = folder.map { QuickOpen.files(in: $0, depth: QuickOpen.depth(for: $0, home: home)) } ?? []
++            let items = QuickOpen.items(folder: folder, folderFiles: files, shelf: shelf, recents: recents, home: home)
++            DispatchQueue.main.async { [weak self] in
++                guard let self, self.quickOpenToken == token, self.quickOpen.isShown else { return }
++                self.quickOpen.setItems(items)
++            }
++        }
++    }
++
++    private nonisolated static func shelfFiles() -> [(url: URL, title: String)] {
++        let shelf = LocalShelf.shared
++        return ((try? shelf.entries()) ?? []).map { (url: shelf.contentURL(for: $0), title: $0.title) }
++    }
++
++    private func openQuickItem(_ item: QuickOpenItem) {
++        if let hook = quickOpenForTesting {
++            hook(item)
++            return
++        }
++        // The window of a folder file starts its sidebar on the same folder.
++        if item.source == .folder {
++            SidebarHandoff.remember(folder: quickOpenFolder, for: item.url)
++        }
++        open(item.url)
++    }
++
+     private func open(_ url: URL) {
+         NSDocumentController.shared.openDocument(
+             withContentsOf: url,
+diff --git a/macos/Sources/LoomingsApp/EditorWindowController.swift b/macos/Sources/LoomingsApp/EditorWindowController.swift
+index 6d9d044..1fb4dcc 100644
+--- a/macos/Sources/LoomingsApp/EditorWindowController.swift
++++ b/macos/Sources/LoomingsApp/EditorWindowController.swift
+@@ -1435,6 +1435,9 @@ final class EditorWindowController: NSWindowController,
+     /// The folder this window lists. A shared folder is one setting. Otherwise
+     /// the window's own choice, then the folder of its file, then the last one
+     /// chosen anywhere.
++    /// The folder whose files Open Quickly lists for this window.
++    var quickOpenFolder: URL? { sidebarFolderToShow }
++
+     private var sidebarFolderToShow: URL? {
+         if EditorPreferences.sidebarSharedFolder { return EditorPreferences.sidebarFolder }
+         return sidebarFolderOverride
+diff --git a/macos/Sources/LoomingsApp/FilterListView.swift b/macos/Sources/LoomingsApp/FilterListView.swift
+index 02c15f3..5636ba6 100644
+--- a/macos/Sources/LoomingsApp/FilterListView.swift
++++ b/macos/Sources/LoomingsApp/FilterListView.swift
+@@ -8,8 +8,8 @@ struct FilterListRow: Equatable {
+ 
+ /// A search field over a list. The writer types, the arrow keys move the mark,
+ /// Return or a click picks, Escape leaves. The keys stay in the field.
+-/// The Insert Citation popover uses it. The owner filters; this view only
+-/// shows the rows.
++/// The Insert Citation popover and the Open Quickly panel use it. The owner
++/// filters; this view only shows the rows.
+ @MainActor
+ final class FilterListView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+     /// The rows for the typed text.
+diff --git a/macos/Sources/LoomingsApp/QuickOpenPanel.swift b/macos/Sources/LoomingsApp/QuickOpenPanel.swift
+new file mode 100644
+index 0000000..1ede204
+--- /dev/null
++++ b/macos/Sources/LoomingsApp/QuickOpenPanel.swift
+@@ -0,0 +1,90 @@
++import AppKit
++import LoomingsDocuments
++import LoomingsTheme
++
++/// File > Open Quickly: a small panel with a field and the files that match.
++/// The rules are in `QuickOpen` (`LoomingsDocuments`); this class is the window.
++@MainActor
++final class QuickOpenPanel: NSObject, NSWindowDelegate {
++    /// The picked item. The panel is closed before the call.
++    var onOpen: (QuickOpenItem) -> Void = { _ in }
++
++    private let panel: NSPanel
++    private let list: FilterListView
++    private var items: [QuickOpenItem] = []
++    private var shown: [QuickOpenItem] = []
++    /// True from `show` to `close`.
++    private(set) var isShown = false
++
++    override init() {
++        list = FilterListView(width: 520, visibleRows: 8, placeholder: "Open a file by name")
++        panel = NSPanel(
++            contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
++            styleMask: [.titled, .fullSizeContentView],
++            backing: .buffered,
++            defer: true
++        )
++        super.init()
++        panel.title = "Open Quickly"
++        panel.titleVisibility = .hidden
++        panel.titlebarAppearsTransparent = true
++        panel.isMovableByWindowBackground = true
++        panel.isReleasedWhenClosed = false
++        panel.isFloatingPanel = true
++        panel.hidesOnDeactivate = false
++        panel.delegate = self
++        panel.contentView = list
++
++        list.rowsFor = { [weak self] query in
++            guard let self else { return [] }
++            self.shown = QuickOpen.matches(query, in: self.items)
++            return self.shown.map { FilterListRow(title: $0.title, detail: $0.detail) }
++        }
++        list.onPick = { [weak self] index in
++            guard let self, self.shown.indices.contains(index) else { return }
++            let item = self.shown[index]
++            self.close()
++            self.onOpen(item)
++        }
++        list.onCancel = { [weak self] in self?.close() }
++    }
++
++    /// Shows the panel with an empty field, over `window` or in the middle of
++    /// the screen.
++    func show(items: [QuickOpenItem], over window: NSWindow?, palette: ResolvedPalette?) {
++        self.items = items
++        panel.appearance = palette.flatMap { NSAppearance(named: $0.isDark ? .darkAqua : .aqua) }
++        list.field.stringValue = ""
++        list.reload()
++        panel.setContentSize(list.fittingSize)
++        let area = window?.frame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
++        let size = panel.frame.size
++        panel.setFrameOrigin(NSPoint(
++            x: (area.midX - size.width / 2).rounded(),
++            y: (area.maxY - area.height * 0.18 - size.height).rounded()
++        ))
++        isShown = true
++        panel.makeKeyAndOrderFront(nil)
++        list.focus()
++    }
++
++    /// The list changed while the panel shows (the folder was read on another
++    /// queue). The typed text stays.
++    func setItems(_ items: [QuickOpenItem]) {
++        self.items = items
++        list.reload()
++    }
++
++    func close() {
++        guard isShown else { return }
++        isShown = false
++        panel.orderOut(nil)
++    }
++
++    /// A click in another window, or another app, closes the panel.
++    func windowDidResignKey(_ notification: Notification) {
++        close()
++    }
++
++    var listForTesting: FilterListView { list }
++}
+diff --git a/macos/Sources/LoomingsApp/SelfTest.swift b/macos/Sources/LoomingsApp/SelfTest.swift
+index 9fbf234..a00c1dd 100644
+--- a/macos/Sources/LoomingsApp/SelfTest.swift
++++ b/macos/Sources/LoomingsApp/SelfTest.swift
+@@ -1357,6 +1357,7 @@ enum SelfTest {
+ 
+         checkCitations(check)
+         checkTiling(check)
++        checkOpenQuickly(check)
+ 
+         if failures.isEmpty {
+             print("SELFTEST PASS")
+@@ -1420,6 +1421,74 @@ enum SelfTest {
+         return (document, controller)
+     }
+ 
++    /// File > Open Quickly: the menu item, and the panel with the recent
++    /// documents, the files of a folder and the shelf documents.
++    private static func checkOpenQuickly(_ check: (Bool, String) -> Void) {
++        let delegate = AppDelegate()
++        let file = delegate.makeMainMenu().items.first(where: { $0.submenu?.title == "File" })?.submenu
++        let titles = file?.items.map(\.title) ?? []
++        let item = file?.item(withTitle: "Open Quickly\u{2026}")
++        check(
++            item?.keyEquivalent == "o" && item?.keyEquivalentModifierMask == [.command, .option]
++                && Array(titles.prefix(3)) == ["New", "Open\u{2026}", "Open Quickly\u{2026}"],
++            "File has Open Quickly after Open, with its key: \(titles.prefix(4))"
++        )
++
++        let root = FileManager.default.temporaryDirectory
++            .appendingPathComponent("loomings-selftest-quickopen-\(UUID().uuidString)", isDirectory: true)
++        defer { try? FileManager.default.removeItem(at: root) }
++        do {
++            try FileManager.default.createDirectory(at: root.appendingPathComponent("notes"), withIntermediateDirectories: true)
++            for name in ["plan.md", "notes/Relat\u{F3}rio.md", "image.png"] {
++                try Data("x\n".utf8).write(to: root.appendingPathComponent(name))
++            }
++        } catch {
++            check(false, "open quickly setup (\(error))")
++            return
++        }
++        var opened: [QuickOpenItem] = []
++        delegate.quickOpenForTesting = { opened.append($0) }
++        let recent = root.appendingPathComponent("plan.md")
++        let shelf = [(url: root.appendingPathComponent("shelf/draft.md"), title: "Shelf Draft")]
++        delegate.showQuickOpen(folder: root, recents: [recent], shelf: shelf, over: nil)
++        let panel = delegate.quickOpenPanelForTesting
++        let list = panel.listForTesting
++        check(panel.isShown, "Open Quickly shows its panel")
++        check(list.rowsForTesting.map(\.title) == ["plan.md"], "the panel opens with the recent documents: \(list.rowsForTesting.map(\.title))")
++        check(
++            pump(timeout: 5) { list.rowsForTesting.count == 3 }
++                && list.rowsForTesting.map(\.title) == ["plan.md", "Relat\u{F3}rio.md", "Shelf Draft"],
++            "the folder files and the shelf documents come after the read, each file one time: \(list.rowsForTesting.map(\.title))"
++        )
++        check(
++            list.rowsForTesting.dropFirst().map(\.detail) == ["\(root.lastPathComponent)/notes", "Shelf"],
++            "each line says where the file is: \(list.rowsForTesting.map(\.detail))"
++        )
++        check(list.selectedRowForTesting == 0, "the first line is marked")
++        list.moveForTesting(by: 5)
++        check(list.selectedRowForTesting == 2, "the arrow key stops at the last line")
++
++        list.filterForTesting("RELATORIO")
++        check(list.rowsForTesting.map(\.title) == ["Relat\u{F3}rio.md"], "the filter reads names with no accents and no case")
++        list.pickForTesting()
++        check(
++            opened.map(\.url.lastPathComponent) == ["Relat\u{F3}rio.md"] && opened.first?.source == .folder,
++            "Return opens the marked file: \(opened.map(\.title))"
++        )
++        check(!panel.isShown, "a pick closes the panel")
++
++        delegate.showQuickOpen(folder: nil, recents: [recent], shelf: [], over: nil)
++        check(
++            panel.isShown && list.field.stringValue.isEmpty && list.rowsForTesting.map(\.title) == ["plan.md"],
++            "the panel opens again with an empty field"
++        )
++        list.filterForTesting("no such file")
++        list.pickForTesting()
++        check(panel.isShown && opened.count == 1, "Return with no line opens nothing")
++        list.cancelForTesting()
++        check(!panel.isShown && opened.count == 1, "Escape closes the panel and opens nothing")
++    }
++
+     /// A half-screen tile: the window goes down to 560 pt, the title leaves the
+     /// title bar below 640 pt, and the divider keeps 200 pt for each pane.
+     private static func checkTiling(_ check: (Bool, String) -> Void) {
+diff --git a/macos/Sources/LoomingsDocuments/QuickOpen.swift b/macos/Sources/LoomingsDocuments/QuickOpen.swift
+new file mode 100644
+index 0000000..50c0209
+--- /dev/null
++++ b/macos/Sources/LoomingsDocuments/QuickOpen.swift
+@@ -0,0 +1,155 @@
++import Foundation
++
++/// One line of Open Quickly: a file that the writer can open by its name.
++public struct QuickOpenItem: Equatable, Sendable {
++    public enum Source: String, Sendable {
++        case recent, folder, shelf
++    }
++
++    public let url: URL
++    /// The file name, or the title of a shelf document.
++    public let title: String
++    /// Where the file is, in words for the writer.
++    public let detail: String
++    public let source: Source
++
++    public init(url: URL, title: String, detail: String, source: Source) {
++        self.url = url
++        self.title = title
++        self.detail = detail
++        self.source = source
++    }
++}
++
++/// The rules of Open Quickly: which files are in the list, and which of them
++/// match what the writer typed. No AppKit and no window.
++public enum QuickOpen {
++    /// The most files that one folder gives.
++    public static let fileLimit = 2000
++    /// How many levels of sub-folders are read.
++    public static let depthLimit = 4
++    /// The most lines that the list shows.
++    public static let resultLimit = 50
++
++    /// The writing files of a folder and of its sub-folders, level by level.
++    /// `depth` 0 reads only the folder itself.
++    public static func files(
++        in folder: URL,
++        limit: Int = fileLimit,
++        depth: Int = depthLimit,
++        fileManager: FileManager = .default
++    ) -> [URL] {
++        var found: [URL] = []
++        var level = [folder]
++        var remaining = depth
++        while !level.isEmpty, found.count < limit {
++            var next: [URL] = []
++            for directory in level {
++                for entry in FolderListing.entries(in: directory, fileManager: fileManager) {
++                    if entry.isFolder {
++                        next.append(entry.url)
++                    } else {
++                        found.append(entry.url)
++                        if found.count >= limit { return found }
++                    }
++                }
++            }
++            if remaining <= 0 { break }
++            remaining -= 1
++            level = next
++        }
++        return found
++    }
++
++    /// The depth to read for a folder. The home folder, `/` and `/Users` give 0:
++    /// their sub-folders (Documents, Desktop, other accounts) make macOS ask
++    /// for permission, and the writer did not ask for them.
++    public static func depth(for folder: URL, home: URL) -> Int {
++        let path = folder.standardizedFileURL.path
++        let shallow: Set<String> = [home.standardizedFileURL.path, "/", "/Users"]
++        return shallow.contains(path) ? 0 : depthLimit
++    }
++
++    /// The list, in the order recent documents, folder files, shelf documents.
++    /// A file is in the list one time. A recent document that is a shelf file
++    /// shows as a shelf document, in the place of the recent document.
++    public static func items(
++        folder: URL?,
++        folderFiles: [URL],
++        shelf: [(url: URL, title: String)],
++        recents: [URL],
++        home: URL
++    ) -> [QuickOpenItem] {
++        func key(_ url: URL) -> String { url.standardizedFileURL.path }
++        var shelfTitles: [String: String] = [:]
++        for entry in shelf {
++            shelfTitles[key(entry.url)] = entry.title.isEmpty ? "Untitled" : entry.title
++        }
++        var seen: Set<String> = []
++        var items: [QuickOpenItem] = []
++        func add(_ url: URL, title: String, detail: String, source: QuickOpenItem.Source) {
++            guard seen.insert(key(url)).inserted else { return }
++            items.append(QuickOpenItem(url: url, title: title, detail: detail, source: source))
++        }
++        let homePath = home.standardizedFileURL.path
++        for url in recents {
++            if let title = shelfTitles[key(url)] {
++                add(url, title: title, detail: "Shelf", source: .shelf)
++                continue
++            }
++            var place = url.deletingLastPathComponent().standardizedFileURL.path
++            if place == homePath {
++                place = "~"
++            } else if place.hasPrefix(homePath + "/") {
++                place = "~" + place.dropFirst(homePath.count)
++            }
++            add(url, title: url.lastPathComponent, detail: place, source: .recent)
++        }
++        if let folder {
++            let root = folder.standardizedFileURL.path
++            for url in folderFiles {
++                let parent = url.deletingLastPathComponent().standardizedFileURL.path
++                var place = folder.lastPathComponent
++                if parent.hasPrefix(root + "/") {
++                    place += "/" + parent.dropFirst(root.count + 1)
++                }
++                add(url, title: url.lastPathComponent, detail: place, source: .folder)
++            }
++        }
++        for entry in shelf {
++            add(entry.url, title: shelfTitles[key(entry.url)] ?? "Untitled", detail: "Shelf", source: .shelf)
++        }
++        return items
++    }
++
++    /// Lowercase, with no accents: `Relatório` and `relatorio` are the same.
++    public static func fold(_ text: String) -> String {
++        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
++    }
++
++    /// The items that have each word of the query in the title or the detail.
++    /// A title that starts with the first word comes first, then a title that
++    /// has all the words, then the others. Inside a group the order of `items`
++    /// stays. An empty query gives the start of the list.
++    public static func matches(_ query: String, in items: [QuickOpenItem], limit: Int = resultLimit) -> [QuickOpenItem] {
++        let words = fold(query).split(whereSeparator: { $0.isWhitespace }).map(String.init)
++        guard let first = words.first else { return Array(items.prefix(limit)) }
++        var ranked: [(rank: Int, index: Int)] = []
++        for (index, item) in items.enumerated() {
++            let title = fold(item.title)
++            let all = title + " " + fold(item.detail)
++            guard words.allSatisfy({ all.contains($0) }) else { continue }
++            let rank: Int
++            if title.hasPrefix(first) {
++                rank = 0
++            } else if words.allSatisfy({ title.contains($0) }) {
++                rank = 1
++            } else {
++                rank = 2
++            }
++            ranked.append((rank, index))
++        }
++        ranked.sort { $0.rank != $1.rank ? $0.rank < $1.rank : $0.index < $1.index }
++        return ranked.prefix(limit).map { items[$0.index] }
++    }
++}
+diff --git a/macos/Tests/LoomingsDocumentsTests/QuickOpenTests.swift b/macos/Tests/LoomingsDocumentsTests/QuickOpenTests.swift
+new file mode 100644
+index 0000000..9f491c6
+--- /dev/null
++++ b/macos/Tests/LoomingsDocumentsTests/QuickOpenTests.swift
+@@ -0,0 +1,108 @@
++import Foundation
++import Testing
++@testable import LoomingsDocuments
++
++@Suite("Open Quickly")
++struct QuickOpenTests {
++    private func makeTree() throws -> URL {
++        let root = FileManager.default.temporaryDirectory
++            .appendingPathComponent("loomings-quickopen-\(UUID().uuidString)")
++        let deep = root.appendingPathComponent("one/two/three/four/five")
++        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
++        for path in ["a.md", "photo.png", "one/b.txt", "one/two/c.md", "one/two/three/four/d.md", "one/two/three/four/five/e.md"] {
++            try Data("x".utf8).write(to: root.appendingPathComponent(path))
++        }
++        return root
++    }
++
++    private func item(_ title: String, _ detail: String = "notes") -> QuickOpenItem {
++        QuickOpenItem(url: URL(fileURLWithPath: "/tmp/\(detail)/\(title)"), title: title, detail: detail, source: .folder)
++    }
++
++    @Test("Files come level by level, and only writing files")
++    func levels() throws {
++        let root = try makeTree()
++        defer { try? FileManager.default.removeItem(at: root) }
++        let names = QuickOpen.files(in: root).map(\.lastPathComponent)
++        #expect(names == ["a.md", "b.txt", "c.md", "d.md"])
++    }
++
++    @Test("Depth 0 reads only the folder, and the limit stops the list")
++    func limits() throws {
++        let root = try makeTree()
++        defer { try? FileManager.default.removeItem(at: root) }
++        #expect(QuickOpen.files(in: root, depth: 0).map(\.lastPathComponent) == ["a.md"])
++        #expect(QuickOpen.files(in: root, limit: 2).map(\.lastPathComponent) == ["a.md", "b.txt"])
++        #expect(QuickOpen.files(in: root.appendingPathComponent("missing")).isEmpty)
++    }
++
++    @Test("The home folder, / and /Users are read with no sub-folders")
++    func shallowFolders() {
++        let home = URL(fileURLWithPath: "/Users/ana")
++        #expect(QuickOpen.depth(for: home, home: home) == 0)
++        #expect(QuickOpen.depth(for: URL(fileURLWithPath: "/Users/ana/"), home: home) == 0)
++        #expect(QuickOpen.depth(for: URL(fileURLWithPath: "/"), home: home) == 0)
++        #expect(QuickOpen.depth(for: URL(fileURLWithPath: "/Users"), home: home) == 0)
++        #expect(QuickOpen.depth(for: URL(fileURLWithPath: "/Users/ana/notes"), home: home) == QuickOpen.depthLimit)
++    }
++
++    @Test("Recents, then folder files, then the shelf, each file one time")
++    func order() {
++        let home = URL(fileURLWithPath: "/Users/ana")
++        let folder = URL(fileURLWithPath: "/Users/ana/notes")
++        let shelfFile = URL(fileURLWithPath: "/Users/ana/Library/Shelf/1.md")
++        let otherShelf = URL(fileURLWithPath: "/Users/ana/Library/Shelf/2.md")
++        let items = QuickOpen.items(
++            folder: folder,
++            folderFiles: [
++                URL(fileURLWithPath: "/Users/ana/notes/a.md"),
++                URL(fileURLWithPath: "/Users/ana/notes/sub/deep/c.md"),
++            ],
++            shelf: [(url: shelfFile, title: "Plan"), (url: otherShelf, title: "")],
++            recents: [
++                URL(fileURLWithPath: "/Users/ana/notes/a.md"),
++                shelfFile,
++                URL(fileURLWithPath: "/Volumes/usb/z.md"),
++                URL(fileURLWithPath: "/Users/ana/top.md"),
++            ],
++            home: home
++        )
++        #expect(items.map(\.title) == ["a.md", "Plan", "z.md", "top.md", "c.md", "Untitled"])
++        #expect(items.map(\.detail) == ["~/notes", "Shelf", "/Volumes/usb", "~", "notes/sub/deep", "Shelf"])
++        #expect(items.map(\.source) == [.recent, .shelf, .recent, .recent, .folder, .shelf])
++    }
++
++    @Test("A folder file that is not a recent document shows the folder name")
++    func folderDetail() {
++        let items = QuickOpen.items(
++            folder: URL(fileURLWithPath: "/Users/ana/notes/"),
++            folderFiles: [URL(fileURLWithPath: "/Users/ana/notes/a.md")],
++            shelf: [],
++            recents: [],
++            home: URL(fileURLWithPath: "/Users/ana")
++        )
++        #expect(items.map(\.detail) == ["notes"])
++    }
++
++    @Test("Each word must match, with no case and no accents")
++    func words() {
++        let items = [item("Relatório final.md"), item("notes.md", "relatorio"), item("other.md")]
++        #expect(QuickOpen.matches("RELATORIO", in: items).map(\.title) == ["Relatório final.md", "notes.md"])
++        #expect(QuickOpen.matches("final relat", in: items).map(\.title) == ["Relatório final.md"])
++        #expect(QuickOpen.matches("zebra", in: items).isEmpty)
++    }
++
++    @Test("A title that starts with the query comes first, then a title match, then the detail")
++    func rank() {
++        let items = [item("a.md", "plan"), item("my plan.md"), item("plan.md"), item("planning.md")]
++        #expect(QuickOpen.matches("plan", in: items).map(\.title) == ["plan.md", "planning.md", "my plan.md", "a.md"])
++    }
++
++    @Test("An empty query gives the start of the list")
++    func emptyQuery() {
++        let items = (1...60).map { item("\($0).md") }
++        #expect(QuickOpen.matches("  ", in: items).count == QuickOpen.resultLimit)
++        #expect(QuickOpen.matches("", in: items).first?.title == "1.md")
++        #expect(QuickOpen.matches("md", in: items, limit: 3).count == 3)
++    }
++}

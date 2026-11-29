@@ -1,0 +1,42 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 0ed79ed..a24f456 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -30,6 +30,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+   next launch. The modes stay on Command-1, Command-\\ and Shift-Command-P,
+   and the other tools stay in the menus.
+ 
++### Changed (native macOS app, window and library)
++
++- The library table of the References tab shows the focus ring when it has
++  the keys.
++
+ ### Changed (native macOS app, title bar and keyboard)
+ 
+ - The title-bar controls dim while the window is not the main window, as the
+diff --git a/macos/Sources/LoomingsApp/ReferencesView.swift b/macos/Sources/LoomingsApp/ReferencesView.swift
+index b53f3e7..96c11de 100644
+--- a/macos/Sources/LoomingsApp/ReferencesView.swift
++++ b/macos/Sources/LoomingsApp/ReferencesView.swift
+@@ -54,7 +54,8 @@ final class ReferencesView: NSView, NSSearchFieldDelegate, NSTableViewDataSource
+         tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+         tableView.allowsEmptySelection = true
+         tableView.allowsMultipleSelection = false
+-        tableView.focusRingType = .none
++        // The ring shows where the keys go when the table has them.
++        tableView.focusRingType = .default
+         tableView.dataSource = self
+         tableView.delegate = self
+         tableView.target = self
+diff --git a/macos/Sources/LoomingsApp/SelfTest.swift b/macos/Sources/LoomingsApp/SelfTest.swift
+index 6795436..468b214 100644
+--- a/macos/Sources/LoomingsApp/SelfTest.swift
++++ b/macos/Sources/LoomingsApp/SelfTest.swift
+@@ -2374,6 +2374,7 @@ enum SelfTest {
+         let table = view.tableForTesting
+         check(table.accessibilityLabel() == "Library", "the table has its label")
+         check(table.accessibilityRole() == .table, "the table has its role")
++        check(table.focusRingType == .default, "the table shows the focus ring when it has the keys")
+         let cell = view.cellForTesting(row: 1)
+         check(cell?.isAccessibilityElement() == true, "a row is one element")
+         check(

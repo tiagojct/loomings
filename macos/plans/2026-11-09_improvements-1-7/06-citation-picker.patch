@@ -1,0 +1,412 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 714e624..5804638 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -21,6 +21,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ - The menu of a sidebar row has New File, Rename and Move to Trash. New File
+   never replaces a file, and a name with no extension gets `.md`. Rename and
+   Move to Trash are off for a file that is open in a window.
++- The text's context menu has Insert Citation when the document has a
++  library. It shows the library in a popover at the caret, with a filter:
++  Return or a click inserts the marked entry, Escape closes it.
+ 
+ ### Changed (native macOS app, sidebar)
+ 
+diff --git a/CLAUDE.md b/CLAUDE.md
+index d157821..ff23eb7 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -319,7 +319,12 @@ Stage 2 decisions worth preserving:
+ - Context menus: `SidebarOutline` and `ReferencesTableView` override
+   `menu(for:)` and ask their owner for the menu of the row. The text's menu
+   comes from `EditorController.contextMenuItems`, which the window fills with
+-  Format; the items go above the system's.
++  Format and, when the editor has citation keys, Insert Citation; the items go
++  above the system's.
++- `FilterListView` is a search field over a list of two-line rows. The keys
++  stay in the field; the owner gives the rows for the typed text. The Insert
++  Citation popover uses it (`showCitationPicker`, rows from
++  `CitationCompletion.matches`, a pick goes through `insertCitation(key:)`).
+ - `applyViewMode` gives the keys to what the mode shows: the editor in Write,
+   the preview page in Preview. Split takes them back from the preview and
+   leaves them in the library.
+diff --git a/macos/Sources/LoomingsApp/EditorWindowController.swift b/macos/Sources/LoomingsApp/EditorWindowController.swift
+index 7836829..6d9d044 100644
+--- a/macos/Sources/LoomingsApp/EditorWindowController.swift
++++ b/macos/Sources/LoomingsApp/EditorWindowController.swift
+@@ -363,7 +363,7 @@ final class EditorWindowController: NSWindowController,
+         citations.onReport = { [weak self] report in
+             self?.apply(report)
+         }
+-        editor.contextMenuItems = { [weak self] in self.map { [$0.formatContextItem()] } ?? [] }
++        editor.contextMenuItems = { [weak self] in self?.textContextItems() ?? [] }
+         referencesView.onInsert = { [weak self] key in
+             self?.insertCitation(key: key)
+         }
+@@ -719,6 +719,72 @@ final class EditorWindowController: NSWindowController,
+         }
+     }
+ 
++    // MARK: Citation picker
++
++    private var citationPopover: NSPopover?
++    private var citationList: FilterListView?
++
++    /// The window's items for the text's context menu: Format, and Insert
++    /// Citation when the document has a library.
++    private func textContextItems() -> [NSMenuItem] {
++        var items = [formatContextItem()]
++        if !editor.citationKeys.isEmpty {
++            let item = NSMenuItem(title: "Insert Citation\u{2026}", action: #selector(showCitationPicker(_:)), keyEquivalent: "")
++            item.target = self
++            items.append(item)
++        }
++        return items
++    }
++
++    /// Insert Citation: the library in a popover at the caret. The writer
++    /// types a filter, and Return or a click inserts the marked entry by the
++    /// rule of `insertCitation(key:)`. Escape closes the popover.
++    @objc func showCitationPicker(_ sender: Any?) {
++        let keys = editor.citationKeys
++        guard !keys.isEmpty else { return }
++        closeCitationPicker()
++        let list = FilterListView(width: TeachingPopovers.width, visibleRows: 6, placeholder: "Filter References")
++        var shown: [CitationCompletion] = []
++        list.rowsFor = { text in
++            shown = CitationCompletion.matches(text, in: keys)
++            return shown.map { FilterListRow(title: $0.row, detail: $0.title) }
++        }
++        list.onPick = { [weak self] index in
++            guard let self, shown.indices.contains(index) else { return }
++            let key = shown[index].key
++            self.closeCitationPicker()
++            self.insertCitation(key: key)
++        }
++        list.onCancel = { [weak self] in
++            guard let self else { return }
++            self.closeCitationPicker()
++            self.window?.makeFirstResponder(self.editor.textView)
++        }
++        list.reload()
++        let textView = editor.textView
++        let caret = NSRange(location: NSMaxRange(textView.selectedRange()), length: 0)
++        textView.scrollRangeToVisible(caret)
++        var rect = textView.segmentFrames(for: caret).first ?? textView.visibleRect
++        // A popover reads an empty rectangle as "the whole view".
++        rect.size.width = max(rect.width, 1)
++        rect.size.height = max(rect.height, 1)
++        citationList = list
++        citationPopover = TeachingPopovers.show(list, relativeTo: rect, of: textView, palette: ThemeManager.shared.resolved())
++        list.focus()
++    }
++
++    private func closeCitationPicker() {
++        citationPopover?.close()
++        citationPopover = nil
++        citationList = nil
++    }
++
++    var textContextTitlesForTesting: [String] { textContextItems().map(\.title) }
++    /// The list of the picker, while its popover shows.
++    var citationPickerForTesting: FilterListView? {
++        citationPopover?.isShown == true ? citationList : nil
++    }
++
+     private func place(_ insertion: CitationInsertion) {
+         let textView = editor.textView
+         let range = NSRange(location: insertion.from, length: 0)
+diff --git a/macos/Sources/LoomingsApp/FilterListView.swift b/macos/Sources/LoomingsApp/FilterListView.swift
+new file mode 100644
+index 0000000..02c15f3
+--- /dev/null
++++ b/macos/Sources/LoomingsApp/FilterListView.swift
+@@ -0,0 +1,203 @@
++import AppKit
++
++/// One line of a `FilterListView`.
++struct FilterListRow: Equatable {
++    let title: String
++    let detail: String
++}
++
++/// A search field over a list. The writer types, the arrow keys move the mark,
++/// Return or a click picks, Escape leaves. The keys stay in the field.
++/// The Insert Citation popover uses it. The owner filters; this view only
++/// shows the rows.
++@MainActor
++final class FilterListView: NSView, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
++    /// The rows for the typed text.
++    var rowsFor: (String) -> [FilterListRow] = { _ in [] }
++    /// The index of the picked row, in the rows of the last `rowsFor` answer.
++    var onPick: (Int) -> Void = { _ in }
++    var onCancel: () -> Void = {}
++
++    let field = NSSearchField()
++    private let table = NSTableView()
++    private let scroll = NSScrollView()
++    private var rows: [FilterListRow] = []
++
++    private static let rowHeight: CGFloat = 38
++    private static let cellIdentifier = NSUserInterfaceItemIdentifier("FilterListCell")
++
++    init(width: CGFloat, visibleRows: Int, placeholder: String) {
++        super.init(frame: NSRect(x: 0, y: 0, width: width, height: 0))
++
++        field.placeholderString = placeholder
++        field.delegate = self
++        field.target = self
++        field.action = #selector(typed(_:))
++        field.sendsSearchStringImmediately = true
++        field.setAccessibilityLabel(placeholder)
++        field.translatesAutoresizingMaskIntoConstraints = false
++
++        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row"))
++        column.resizingMask = .autoresizingMask
++        table.addTableColumn(column)
++        table.headerView = nil
++        table.rowHeight = Self.rowHeight
++        table.intercellSpacing = NSSize(width: 0, height: 0)
++        table.backgroundColor = .clear
++        table.allowsEmptySelection = true
++        table.allowsMultipleSelection = false
++        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
++        table.dataSource = self
++        table.delegate = self
++        table.target = self
++        table.action = #selector(clicked(_:))
++        // The keys stay in the field, so the writer can type at all times.
++        table.refusesFirstResponder = true
++
++        scroll.documentView = table
++        scroll.hasVerticalScroller = true
++        scroll.autohidesScrollers = true
++        scroll.drawsBackground = false
++        scroll.borderType = .noBorder
++        scroll.translatesAutoresizingMaskIntoConstraints = false
++
++        addSubview(field)
++        addSubview(scroll)
++        NSLayoutConstraint.activate([
++            widthAnchor.constraint(equalToConstant: width),
++            field.topAnchor.constraint(equalTo: topAnchor, constant: 12),
++            field.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
++            field.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
++            scroll.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 8),
++            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
++            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
++            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
++            scroll.heightAnchor.constraint(equalToConstant: Self.rowHeight * CGFloat(visibleRows)),
++        ])
++    }
++
++    @available(*, unavailable)
++    required init?(coder: NSCoder) {
++        fatalError("FilterListView is created in code")
++    }
++
++    /// Asks the owner for the rows of the typed text and marks the first one.
++    func reload() {
++        rows = rowsFor(field.stringValue)
++        table.reloadData()
++        if rows.isEmpty {
++            table.deselectAll(nil)
++        } else {
++            table.selectRowIndexes([0], byExtendingSelection: false)
++            table.scrollRowToVisible(0)
++        }
++    }
++
++    /// Puts the keys in the field.
++    func focus() {
++        window?.makeFirstResponder(field)
++    }
++
++    @objc private func typed(_ sender: Any?) {
++        reload()
++    }
++
++    @objc private func clicked(_ sender: Any?) {
++        guard rows.indices.contains(table.clickedRow) else { return }
++        onPick(table.clickedRow)
++    }
++
++    private func pick() {
++        guard rows.indices.contains(table.selectedRow) else { return }
++        onPick(table.selectedRow)
++    }
++
++    private func move(by step: Int) {
++        guard !rows.isEmpty else { return }
++        let next = min(max(table.selectedRow + step, 0), rows.count - 1)
++        table.selectRowIndexes([next], byExtendingSelection: false)
++        table.scrollRowToVisible(next)
++    }
++
++    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
++        switch selector {
++        case #selector(NSResponder.insertNewline(_:)):
++            pick()
++        case #selector(NSResponder.moveDown(_:)):
++            move(by: 1)
++        case #selector(NSResponder.moveUp(_:)):
++            move(by: -1)
++        case #selector(NSResponder.cancelOperation(_:)):
++            onCancel()
++        default:
++            return false
++        }
++        return true
++    }
++
++    // MARK: Table
++
++    func numberOfRows(in tableView: NSTableView) -> Int {
++        rows.count
++    }
++
++    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
++        guard rows.indices.contains(row) else { return nil }
++        let cell = (tableView.makeView(withIdentifier: Self.cellIdentifier, owner: self) as? FilterListCell)
++            ?? FilterListCell(identifier: Self.cellIdentifier)
++        cell.show(rows[row])
++        return cell
++    }
++
++    // MARK: Testing
++
++    var rowsForTesting: [FilterListRow] { rows }
++    var selectedRowForTesting: Int { table.selectedRow }
++    func filterForTesting(_ text: String) {
++        field.stringValue = text
++        reload()
++    }
++    func moveForTesting(by step: Int) { move(by: step) }
++    func pickForTesting() { pick() }
++    func cancelForTesting() { onCancel() }
++}
++
++/// Two lines: the name, and where it is.
++private final class FilterListCell: NSTableCellView {
++    private let title = NSTextField(labelWithString: "")
++    private let detail = NSTextField(labelWithString: "")
++
++    init(identifier: NSUserInterfaceItemIdentifier) {
++        super.init(frame: .zero)
++        self.identifier = identifier
++        title.font = .systemFont(ofSize: 13)
++        title.textColor = .labelColor
++        detail.font = .systemFont(ofSize: 11)
++        detail.textColor = .secondaryLabelColor
++        for label in [title, detail] {
++            label.lineBreakMode = .byTruncatingMiddle
++            label.translatesAutoresizingMaskIntoConstraints = false
++            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++            addSubview(label)
++        }
++        NSLayoutConstraint.activate([
++            title.topAnchor.constraint(equalTo: topAnchor, constant: 4),
++            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
++            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
++            detail.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
++            detail.leadingAnchor.constraint(equalTo: title.leadingAnchor),
++            detail.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
++        ])
++    }
++
++    @available(*, unavailable)
++    required init?(coder: NSCoder) {
++        fatalError("FilterListCell is created in code")
++    }
++
++    func show(_ row: FilterListRow) {
++        title.stringValue = row.title
++        detail.stringValue = row.detail
++        setAccessibilityLabel("\(row.title), \(row.detail)")
++    }
++}
+diff --git a/macos/Sources/LoomingsApp/SelfTest.swift b/macos/Sources/LoomingsApp/SelfTest.swift
+index a94f3f6..9fbf234 100644
+--- a/macos/Sources/LoomingsApp/SelfTest.swift
++++ b/macos/Sources/LoomingsApp/SelfTest.swift
+@@ -1513,6 +1513,7 @@ enum SelfTest {
+             try checkReferenceRefusals(check, folder: root.appendingPathComponent("refusals"))
+             try checkReferencesColumn(check, folder: root.appendingPathComponent("column"))
+             try checkReferenceInsertion(check, folder: root.appendingPathComponent("insertion"))
++            try checkCitationPicker(check, folder: root.appendingPathComponent("picker"))
+             try checkShareLinks(check, folder: root.appendingPathComponent("share"))
+             try checkShareStyle(check, folder: root.appendingPathComponent("share-style"))
+             try checkShareOnPaper(check, folder: root.appendingPathComponent("share-paper"))
+@@ -2643,6 +2644,72 @@ enum SelfTest {
+         )
+     }
+ 
++    /// Insert Citation in the text's context menu: the library in a popover at
++    /// the caret.
++    private static func checkCitationPicker(_ check: (Bool, String) -> Void, folder: URL) throws {
++        // A document with no library has no Insert Citation.
++        let (plain, plainController) = try citationDocument(text: "Plain text.\n", folder: folder.appendingPathComponent("plain"))
++        check(plainController.textContextTitlesForTesting == ["Format"], "a document with no library has only Format in the text's menu: \(plainController.textContextTitlesForTesting)")
++        plainController.showCitationPicker(nil)
++        check(plainController.citationPickerForTesting == nil, "the picker does not open with no library")
++        closeCitationDocument(plain)
++
++        let text = "---\nbibliography: refs.bib\n---\nFirst line.\n"
++        let (document, controller) = try citationDocument(text: text, folder: folder.appendingPathComponent("paper"))
++        defer { closeCitationDocument(document) }
++        let editor = controller.editor
++        let textView = editor.textView
++        check(pump(timeout: 15) { !editor.citationKeys.isEmpty }, "the editor has the keys of the library")
++        check(
++            controller.textContextTitlesForTesting == ["Format", "Insert Citation\u{2026}"],
++            "a document with a library has Insert Citation in the text's menu: \(controller.textContextTitlesForTesting)"
++        )
++
++        let end = (text as NSString).length - 1
++        textView.setSelectedRange(NSRange(location: end, length: 0))
++        controller.showCitationPicker(nil)
++        guard let list = controller.citationPickerForTesting else {
++            check(false, "Insert Citation opens the picker")
++            return
++        }
++        check(
++            list.rowsForTesting.count == 1 && list.rowsForTesting[0].title.hasPrefix("silva2020")
++                && list.rowsForTesting[0].detail == "Lung function at home",
++            "the picker lists the library: \(list.rowsForTesting)"
++        )
++        check(list.selectedRowForTesting == 0, "the first row is marked")
++        check(list.field.currentEditor() != nil, "the keys are in the filter field")
++
++        list.filterForTesting("nothing here")
++        check(list.rowsForTesting.isEmpty && list.selectedRowForTesting == -1, "a filter with no match leaves no row")
++        list.pickForTesting()
++        check(controller.citationPickerForTesting != nil && editor.source == text, "Return with no row inserts nothing and keeps the picker")
++
++        list.filterForTesting("LUNG funcao")
++        check(list.rowsForTesting.isEmpty, "each word of the filter must match")
++        list.filterForTesting("LUNG silva")
++        check(list.rowsForTesting.count == 1, "the filter reads the key, the authors and the title, with no case")
++        let before = editor.revision
++        list.pickForTesting()
++        let inserted = "---\nbibliography: refs.bib\n---\nFirst line.[@silva2020]\n"
++        check(pump(timeout: 5) { editor.source == inserted }, "a pick inserts the citation at the caret: \(editor.source)")
++        check(editor.revision == before + 1, "the pick is one edit")
++        check(controller.citationPickerForTesting == nil, "the pick closes the picker")
++        check(controller.window?.firstResponder === textView, "the keys go back to the text after a pick")
++        textView.undoManager?.undo()
++        check(editor.source == text, "one Undo takes the picked citation back")
++
++        // Escape closes the picker and changes nothing.
++        controller.showCitationPicker(nil)
++        check(controller.citationPickerForTesting != nil, "the picker opens again")
++        controller.citationPickerForTesting?.cancelForTesting()
++        check(
++            controller.citationPickerForTesting == nil && editor.source == text
++                && controller.window?.firstResponder === textView,
++            "Escape closes the picker, changes nothing and gives the keys to the text"
++        )
++    }
++
+     private static func checkReferenceInsertion(_ check: (Bool, String) -> Void, folder: URL) throws {
+         let text = "---\nbibliography: refs.bib\n---\nFirst line.\n"
+         let (document, controller) = try citationDocument(text: text, folder: folder)

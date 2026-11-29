@@ -1,0 +1,570 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6d06299..714e624 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -18,6 +18,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+   default. Off: Print and Export > PDF end with the document, and no share
+   link is built for the page, so the print does not wait for one. Show QR
+   Code in the Share menu is not affected.
++- The menu of a sidebar row has New File, Rename and Move to Trash. New File
++  never replaces a file, and a name with no extension gets `.md`. Rename and
++  Move to Trash are off for a file that is open in a window.
+ 
+ ### Changed (native macOS app, sidebar)
+ 
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 0bb9b47..d157821 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -310,6 +310,12 @@ Stage 2 decisions worth preserving:
+   back to the editor.
+ - `SidebarRowView` paints the mark in `drawBackground(in:)`. With
+   `selectionHighlightStyle = .none`, AppKit does not call `drawSelection(in:)`.
++- Sidebar file commands: `FileNames` (`LoomingsDocuments`, tested) has the
++  rules for a typed name, `SidebarFileCommands` changes the disk, and
++  `EditorWindowController` asks for the name in a sheet and shows a failure.
++  New File never replaces a file. Rename and Move to Trash refuse a file that
++  a document has open (`isOpen`): the document has File > Rename for that.
++  The self-test replaces `trashItem`, so a run puts nothing in the Trash.
+ - Context menus: `SidebarOutline` and `ReferencesTableView` override
+   `menu(for:)` and ask their owner for the menu of the row. The text's menu
+   comes from `EditorController.contextMenuItems`, which the window fills with
+diff --git a/macos/Sources/LoomingsApp/EditorWindowController.swift b/macos/Sources/LoomingsApp/EditorWindowController.swift
+index 74ddf81..7836829 100644
+--- a/macos/Sources/LoomingsApp/EditorWindowController.swift
++++ b/macos/Sources/LoomingsApp/EditorWindowController.swift
+@@ -141,6 +141,10 @@ final class EditorWindowController: NSWindowController,
+         }
+ 
+         sidebar.onOpen = { [weak self] url in self?.openFromSidebar(url) }
++        sidebar.onNewFile = { [weak self] folder in self?.newSidebarFile(in: folder) }
++        sidebar.onRename = { [weak self] url in self?.renameSidebarFile(url) }
++        sidebar.onTrash = { [weak self] url in self?.trashSidebarFile(url) }
++        sidebar.isOpenFile = { [weak self] url in self?.sidebarFiles.isOpen(url) ?? false }
+         sidebar.onChooseFolder = { [weak self] in self?.chooseSidebarFolder() }
+         sidebar.onNavigate = { [weak self] url in self?.setSidebarFolder(url) }
+         sidebar.onEscape = { [weak self] in
+@@ -1411,6 +1415,10 @@ final class EditorWindowController: NSWindowController,
+     }
+ 
+     private func openFromSidebar(_ url: URL) {
++        if let hook = sidebarOpenForTesting {
++            hook(url)
++            return
++        }
+         if url.standardizedFileURL == loomingsDocument?.fileURL?.standardizedFileURL { return }
+         SidebarHandoff.remember(folder: sidebar.folder, for: url)
+         NSDocumentController.shared.openDocument(withContentsOf: url, display: true) { _, _, error in
+@@ -1419,6 +1427,103 @@ final class EditorWindowController: NSWindowController,
+         hideSidebarForWriting()
+     }
+ 
++    // MARK: Sidebar file commands
++
++    let sidebarFiles = SidebarFileCommands()
++    /// The self-test sets false: a sheet waits for a person.
++    var showsSidebarSheets = true
++    /// The self-test takes the file that a sidebar command opens.
++    var sidebarOpenForTesting: ((URL) -> Void)?
++    /// The name that the last name sheet started with.
++    private(set) var sidebarQuestionForTesting: String?
++    /// The failure of the last sidebar file command, or nil.
++    private(set) var sidebarFailureForTesting: SidebarFileCommands.Failure?
++
++    private func newSidebarFile(in folder: URL) {
++        askSidebarName(
++            message: "New File",
++            detail: "The file goes in the folder \"\(folder.lastPathComponent)\". A name with no extension gets \".md\".",
++            button: "Create",
++            initial: sidebarFiles.proposedName(in: folder)
++        ) { [weak self] name in
++            self?.createSidebarFile(named: name, in: folder)
++        }
++    }
++
++    /// Makes the file, lists the folder again and opens the file.
++    func createSidebarFile(named name: String, in folder: URL) {
++        switch sidebarFiles.createFile(named: name, in: folder) {
++        case .success(let url):
++            sidebarFailureForTesting = nil
++            sidebar.reload()
++            openFromSidebar(url)
++        case .failure(let failure):
++            showSidebarFailure(failure)
++        }
++    }
++
++    private func renameSidebarFile(_ url: URL) {
++        askSidebarName(
++            message: "Rename File",
++            detail: "The file stays in its folder.",
++            button: "Rename",
++            initial: url.lastPathComponent
++        ) { [weak self] name in
++            self?.renameSidebarFile(url, to: name)
++        }
++    }
++
++    /// Gives the file its new name and lists the folder again.
++    func renameSidebarFile(_ url: URL, to name: String) {
++        switch sidebarFiles.rename(url, to: name) {
++        case .success(let renamed):
++            sidebarFailureForTesting = nil
++            sidebar.reload()
++            sidebar.select(url: renamed)
++        case .failure(let failure):
++            showSidebarFailure(failure)
++        }
++    }
++
++    /// Moves the file to the Trash and lists the folder again.
++    func trashSidebarFile(_ url: URL) {
++        if let failure = sidebarFiles.trash(url) {
++            showSidebarFailure(failure)
++            return
++        }
++        sidebarFailureForTesting = nil
++        sidebar.reload()
++        sidebar.select(url: loomingsDocument?.fileURL)
++    }
++
++    /// A sheet with one field for a file name.
++    private func askSidebarName(
++        message: String, detail: String, button: String, initial: String, then use: @escaping (String) -> Void
++    ) {
++        sidebarQuestionForTesting = initial
++        guard showsSidebarSheets, let window else { return }
++        let alert = NSAlert()
++        alert.messageText = message
++        alert.informativeText = detail
++        alert.addButton(withTitle: button)
++        alert.addButton(withTitle: "Cancel")
++        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
++        field.stringValue = initial
++        alert.accessoryView = field
++        alert.window.initialFirstResponder = field
++        alert.beginSheetModal(for: window) { response in
++            if response == .alertFirstButtonReturn { use(field.stringValue) }
++        }
++    }
++
++    private func showSidebarFailure(_ failure: SidebarFileCommands.Failure) {
++        sidebarFailureForTesting = failure
++        guard showsSidebarSheets else { return }
++        let alert = NSAlert()
++        alert.messageText = failure.message
++        present(alert)
++    }
++
+     private func chooseSidebarFolder() {
+         guard let window else { return }
+         let panel = NSOpenPanel()
+diff --git a/macos/Sources/LoomingsApp/SelfTest.swift b/macos/Sources/LoomingsApp/SelfTest.swift
+index d399935..a94f3f6 100644
+--- a/macos/Sources/LoomingsApp/SelfTest.swift
++++ b/macos/Sources/LoomingsApp/SelfTest.swift
+@@ -555,12 +555,86 @@ enum SelfTest {
+                 feature.isSidebarVisibleForTesting && !files.hasKeyFocus,
+                 "the Files button shows the sidebar and leaves the keys in the text"
+             )
+-            check(files.menuTitlesForTesting(rowNamed: "a.md") == ["Open", "Reveal in Finder", "Copy Path"], "a file's menu: \(files.menuTitlesForTesting(rowNamed: "a.md"))")
+-            check(files.menuTitlesForTesting(rowNamed: "sub") == ["Show This Folder", "Reveal in Finder", "Copy Path"], "a folder's menu: \(files.menuTitlesForTesting(rowNamed: "sub"))")
+             check(
+-                files.menuTitlesForTesting(rowNamed: nil) == ["Reveal in Finder", "Copy Path", "", "Choose Folder\u{2026}"],
++                files.menuTitlesForTesting(rowNamed: "a.md")
++                    == ["Open", "", "New File\u{2026}", "Rename\u{2026}", "Move to Trash", "", "Reveal in Finder", "Copy Path"],
++                "a file's menu: \(files.menuTitlesForTesting(rowNamed: "a.md"))"
++            )
++            check(
++                files.menuTitlesForTesting(rowNamed: "sub")
++                    == ["Show This Folder", "New File\u{2026}", "", "Reveal in Finder", "Copy Path"],
++                "a folder's menu: \(files.menuTitlesForTesting(rowNamed: "sub"))"
++            )
++            check(
++                files.menuTitlesForTesting(rowNamed: nil)
++                    == ["New File\u{2026}", "", "Reveal in Finder", "Copy Path", "", "Choose Folder\u{2026}"],
+                 "the menu below the rows is the folder's: \(files.menuTitlesForTesting(rowNamed: nil))"
+             )
++
++            // The file commands of the menu. The test takes the place of the
++            // sheets and of the Trash, and opens no window.
++            feature.showsSidebarSheets = false
++            var openedFromSidebar: [String] = []
++            feature.sidebarOpenForTesting = { openedFromSidebar.append($0.lastPathComponent) }
++            var trashed: [String] = []
++            feature.sidebarFiles.trashItem = { url in
++                trashed.append(url.lastPathComponent)
++                try FileManager.default.removeItem(at: url)
++            }
++            func inFolder(_ name: String) -> URL { folderRoot.appendingPathComponent(name) }
++            func onDisk(_ name: String) -> Bool { FileManager.default.fileExists(atPath: inFolder(name).path) }
++            files.pickMenuItemForTesting(rowNamed: "a.md", title: "New File\u{2026}")
++            check(
++                feature.sidebarQuestionForTesting == "Untitled.md",
++                "New File proposes a free name: \(feature.sidebarQuestionForTesting ?? "none")"
++            )
++            feature.createSidebarFile(named: " notes ", in: folderRoot)
++            check(
++                onDisk("notes.md") && feature.sidebarRowsForTesting.contains("notes.md"),
++                "New File makes the file and lists it: \(feature.sidebarRowsForTesting)"
++            )
++            check(openedFromSidebar == ["notes.md"], "New File opens the new file: \(openedFromSidebar)")
++            feature.createSidebarFile(named: "a", in: folderRoot)
++            check(
++                feature.sidebarFailureForTesting == .exists("a.md")
++                    && (try? String(contentsOf: inFolder("a.md"), encoding: .utf8)) == "x",
++                "New File never replaces a file"
++            )
++            feature.createSidebarFile(named: "x/y", in: folderRoot)
++            check(feature.sidebarFailureForTesting == .name(.separator), "a name with a slash is refused")
++            files.pickMenuItemForTesting(rowNamed: "notes.md", title: "Rename\u{2026}")
++            check(feature.sidebarQuestionForTesting == "notes.md", "Rename starts with the name of the file")
++            feature.renameSidebarFile(inFolder("notes.md"), to: "plan")
++            check(
++                onDisk("plan.md") && !onDisk("notes.md") && feature.sidebarSelectionForTesting == "plan.md",
++                "Rename gives the file its new name and marks it: \(feature.sidebarRowsForTesting)"
++            )
++            feature.renameSidebarFile(inFolder("plan.md"), to: "a.md")
++            check(
++                feature.sidebarFailureForTesting == .exists("a.md") && onDisk("plan.md"),
++                "Rename never replaces a file"
++            )
++            featureDocument.fileURL = inFolder("b.txt")
++            check(
++                files.menuItemEnabledForTesting(rowNamed: "b.txt", title: "Rename\u{2026}") == false
++                    && files.menuItemEnabledForTesting(rowNamed: "b.txt", title: "Move to Trash") == false
++                    && files.menuItemEnabledForTesting(rowNamed: "a.md", title: "Rename\u{2026}") == true,
++                "Rename and Move to Trash are off for the open file only"
++            )
++            feature.trashSidebarFile(inFolder("b.txt"))
++            check(
++                feature.sidebarFailureForTesting == .open && trashed.isEmpty && onDisk("b.txt"),
++                "an open file does not go to the Trash"
++            )
++            featureDocument.fileURL = nil
++            files.pickMenuItemForTesting(rowNamed: "plan.md", title: "Move to Trash")
++            check(
++                trashed == ["plan.md"] && !feature.sidebarRowsForTesting.contains("plan.md")
++                    && feature.sidebarFailureForTesting == nil,
++                "Move to Trash takes the file out of the list: \(feature.sidebarRowsForTesting)"
++            )
++            feature.sidebarOpenForTesting = nil
++            feature.showsSidebarSheets = true
+             check(
+                 files.borderWidthForTesting == (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 1 : 0.5),
+                 "the card's edge follows Increase Contrast"
+diff --git a/macos/Sources/LoomingsApp/SidebarFileCommands.swift b/macos/Sources/LoomingsApp/SidebarFileCommands.swift
+new file mode 100644
+index 0000000..e6fdbba
+--- /dev/null
++++ b/macos/Sources/LoomingsApp/SidebarFileCommands.swift
+@@ -0,0 +1,107 @@
++import AppKit
++import LoomingsDocuments
++
++/// The file commands of the sidebar's menu: a new file, a new name, the Trash.
++/// This class changes the disk and shows nothing. The window controller asks
++/// the writer for a name and shows a failure.
++@MainActor
++final class SidebarFileCommands {
++    enum Failure: Error, Equatable {
++        case name(FileNames.Problem)
++        case exists(String)
++        case open
++        case system(String)
++
++        /// The sentence for the writer.
++        var message: String {
++            switch self {
++            case .name(.empty): return "Type a name for the file."
++            case .name(.separator): return "A file name cannot contain \"/\" or \":\"."
++            case .name(.hidden): return "A file name cannot start with a dot."
++            case .exists(let name): return "A file named \"\(name)\" is already in this folder."
++            case .open: return "This file is open in a window. Close it first, or use File > Rename."
++            case .system(let reason): return reason
++            }
++        }
++    }
++
++    /// Moves a file to the Trash. The self-test replaces this closure, so that
++    /// a test run puts nothing in the writer's Trash.
++    var trashItem: (URL) throws -> Void = { url in
++        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
++    }
++
++    private let fileManager = FileManager.default
++
++    /// True if a document of this app has the file open.
++    func isOpen(_ url: URL) -> Bool {
++        let path = url.standardizedFileURL.path
++        return NSDocumentController.shared.documents.contains { $0.fileURL?.standardizedFileURL.path == path }
++    }
++
++    /// The name that the New File sheet starts with.
++    func proposedName(in folder: URL) -> String {
++        FileNames.unused("Untitled.md", in: folder, fileManager: fileManager)
++    }
++
++    /// Makes an empty file. A name that is in the folder is refused: this
++    /// command never replaces a file.
++    func createFile(named typed: String, in folder: URL) -> Result<URL, Failure> {
++        switch FileNames.fileName(for: typed) {
++        case .failure(let problem):
++            return .failure(.name(problem))
++        case .success(let name):
++            let url = folder.appendingPathComponent(name)
++            if fileManager.fileExists(atPath: url.path) { return .failure(.exists(name)) }
++            do {
++                try Data().write(to: url, options: .withoutOverwriting)
++                return .success(url)
++            } catch {
++                return .failure(.system(error.localizedDescription))
++            }
++        }
++    }
++
++    /// Gives a closed file a new name in the same folder. A name with no
++    /// writing extension keeps the extension of the file.
++    func rename(_ url: URL, to typed: String) -> Result<URL, Failure> {
++        if isOpen(url) { return .failure(.open) }
++        switch FileNames.fileName(for: typed, defaultExtension: url.pathExtension) {
++        case .failure(let problem):
++            return .failure(.name(problem))
++        case .success(let name):
++            let current = url.lastPathComponent
++            if name == current { return .success(url) }
++            let folder = url.deletingLastPathComponent()
++            let target = folder.appendingPathComponent(name)
++            // On a disk that ignores case, `a.md` and `A.md` are one file:
++            // "exists" is then true for the file itself.
++            let onlyCase = name.lowercased() == current.lowercased()
++            if !onlyCase, fileManager.fileExists(atPath: target.path) { return .failure(.exists(name)) }
++            do {
++                if onlyCase {
++                    let step = folder.appendingPathComponent(".loomings-rename-\(UUID().uuidString)")
++                    try fileManager.moveItem(at: url, to: step)
++                    try fileManager.moveItem(at: step, to: target)
++                } else {
++                    try fileManager.moveItem(at: url, to: target)
++                }
++                return .success(target)
++            } catch {
++                return .failure(.system(error.localizedDescription))
++            }
++        }
++    }
++
++    /// Moves a closed file to the Trash. The writer can put it back from there,
++    /// so there is no question first.
++    func trash(_ url: URL) -> Failure? {
++        if isOpen(url) { return .open }
++        do {
++            try trashItem(url)
++            return nil
++        } catch {
++            return .system(error.localizedDescription)
++        }
++    }
++}
+diff --git a/macos/Sources/LoomingsApp/SidebarView.swift b/macos/Sources/LoomingsApp/SidebarView.swift
+index 7972fac..7ede7af 100644
+--- a/macos/Sources/LoomingsApp/SidebarView.swift
++++ b/macos/Sources/LoomingsApp/SidebarView.swift
+@@ -19,6 +19,15 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
+     private static let radius: CGFloat = 10
+ 
+     var onOpen: ((URL) -> Void)?
++    /// The file commands of the menu: New File with the folder, Rename and
++    /// Move to Trash with the file. The window asks for the name and changes
++    /// the disk.
++    var onNewFile: ((URL) -> Void)?
++    var onRename: ((URL) -> Void)?
++    var onTrash: ((URL) -> Void)?
++    /// True for a file that a document has open. Such a file keeps its name
++    /// and its place: the document has the commands for it.
++    var isOpenFile: (URL) -> Bool = { _ in false }
+     var onChooseFolder: (() -> Void)?
+     /// A folder picked from the path menu, or the parent button.
+     var onNavigate: ((URL) -> Void)?
+@@ -411,19 +420,34 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
+         let node = row >= 0 ? outline.item(atRow: row) as? Node : nil
+         guard let url = node?.entry.url ?? folder else { return nil }
+         let menu = NSMenu()
+-        func add(_ title: String, _ action: Selector) {
++        // Rename and Move to Trash are off for an open file, so this menu
++        // sets the state of each item itself.
++        menu.autoenablesItems = false
++        @discardableResult
++        func add(_ title: String, _ action: Selector, _ object: URL? = nil) -> NSMenuItem {
+             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+             item.target = self
+-            item.representedObject = url
++            item.representedObject = object ?? url
+             menu.addItem(item)
++            return item
+         }
+         if let node {
+             if node.entry.isFolder {
+                 add("Show This Folder", #selector(pickAncestor(_:)))
++                add("New File\u{2026}", #selector(newFileFromMenu(_:)))
+             } else {
+                 add("Open", #selector(openFromMenu(_:)))
++                menu.addItem(.separator())
++                // A new file goes next to the file of the row.
++                add("New File\u{2026}", #selector(newFileFromMenu(_:)), url.deletingLastPathComponent())
++                let closed = !isOpenFile(url)
++                add("Rename\u{2026}", #selector(renameFromMenu(_:))).isEnabled = closed
++                add("Move to Trash", #selector(trashFromMenu(_:))).isEnabled = closed
+             }
++        } else {
++            add("New File\u{2026}", #selector(newFileFromMenu(_:)))
+         }
++        menu.addItem(.separator())
+         add("Reveal in Finder", #selector(revealInFinder(_:)))
+         add("Copy Path", #selector(copyPath(_:)))
+         if node == nil {
+@@ -437,6 +461,18 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
+         if let url = sender.representedObject as? URL { onOpen?(url) }
+     }
+ 
++    @objc private func newFileFromMenu(_ sender: NSMenuItem) {
++        if let url = sender.representedObject as? URL { onNewFile?(url) }
++    }
++
++    @objc private func renameFromMenu(_ sender: NSMenuItem) {
++        if let url = sender.representedObject as? URL { onRename?(url) }
++    }
++
++    @objc private func trashFromMenu(_ sender: NSMenuItem) {
++        if let url = sender.representedObject as? URL { onTrash?(url) }
++    }
++
+     @objc private func revealInFinder(_ sender: NSMenuItem) {
+         if let url = sender.representedObject as? URL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+     }
+@@ -587,12 +623,25 @@ final class SidebarView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
+     var selectedNameForTesting: String? {
+         (outline.item(atRow: outline.selectedRow) as? Node)?.entry.name
+     }
+-    /// The titles of the context menu of a row, or of the folder for nil.
+-    func menuTitlesForTesting(rowNamed name: String?) -> [String] {
++    /// The context menu of a row, or of the folder for nil.
++    private func menuForTesting(rowNamed name: String?) -> NSMenu? {
+         let row = name.flatMap { name in
+             (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? Node)?.entry.name == name }
+         } ?? -1
+-        return contextMenu(forRow: row)?.items.map(\.title) ?? []
++        return contextMenu(forRow: row)
++    }
++    func menuTitlesForTesting(rowNamed name: String?) -> [String] {
++        menuForTesting(rowNamed: name)?.items.map(\.title) ?? []
++    }
++    /// Nil if the menu of the row has no item with this title.
++    func menuItemEnabledForTesting(rowNamed name: String?, title: String) -> Bool? {
++        menuForTesting(rowNamed: name)?.items.first { $0.title == title }?.isEnabled
++    }
++    /// A click on an item of the menu of a row.
++    func pickMenuItemForTesting(rowNamed name: String?, title: String) {
++        guard let item = menuForTesting(rowNamed: name)?.items.first(where: { $0.title == title }),
++              item.isEnabled, let action = item.action else { return }
++        NSApp.sendAction(action, to: item.target, from: item)
+     }
+     /// True if the marked row is painted in another colour than a plain row.
+     /// The pixel is at the right end of the row, away from the name.
+diff --git a/macos/Sources/LoomingsDocuments/FileNames.swift b/macos/Sources/LoomingsDocuments/FileNames.swift
+new file mode 100644
+index 0000000..5327cd5
+--- /dev/null
++++ b/macos/Sources/LoomingsDocuments/FileNames.swift
+@@ -0,0 +1,45 @@
++import Foundation
++
++/// The rules for a file name that the writer types in the sidebar.
++public enum FileNames {
++    public enum Problem: Error, Equatable, Sendable {
++        /// Nothing but spaces.
++        case empty
++        /// A `/` or a `:`: the name would be a path.
++        case separator
++        /// A name that starts with a dot is a hidden file, and the sidebar
++        /// would not show it.
++        case hidden
++    }
++
++    /// The file name for the typed text. The spaces at the two ends go. A name
++    /// with no writing extension (`FolderListing.fileExtensions`) gets
++    /// `defaultExtension`, so the sidebar shows the file.
++    public static func fileName(for typed: String, defaultExtension: String = "md") -> Result<String, Problem> {
++        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
++        if name.isEmpty { return .failure(.empty) }
++        if name.contains("/") || name.contains(":") { return .failure(.separator) }
++        if name.hasPrefix(".") { return .failure(.hidden) }
++        let ext = (name as NSString).pathExtension.lowercased()
++        if FolderListing.fileExtensions.contains(ext) { return .success(name) }
++        let wanted = FolderListing.fileExtensions.contains(defaultExtension.lowercased()) ? defaultExtension : "md"
++        return .success(name + "." + wanted)
++    }
++
++    /// `name` if the folder has no item with that name, else `stem 2.ext`,
++    /// `stem 3.ext` and so on.
++    public static func unused(_ name: String, in folder: URL, fileManager: FileManager = .default) -> String {
++        func exists(_ candidate: String) -> Bool {
++            fileManager.fileExists(atPath: folder.appendingPathComponent(candidate).path)
++        }
++        if !exists(name) { return name }
++        let stem = (name as NSString).deletingPathExtension
++        let ext = (name as NSString).pathExtension
++        var number = 2
++        while true {
++            let candidate = ext.isEmpty ? "\(stem) \(number)" : "\(stem) \(number).\(ext)"
++            if !exists(candidate) { return candidate }
++            number += 1
++        }
++    }
++}
+diff --git a/macos/Tests/LoomingsDocumentsTests/FileNamesTests.swift b/macos/Tests/LoomingsDocumentsTests/FileNamesTests.swift
+new file mode 100644
+index 0000000..e2009d8
+--- /dev/null
++++ b/macos/Tests/LoomingsDocumentsTests/FileNamesTests.swift
+@@ -0,0 +1,40 @@
++import Foundation
++import Testing
++@testable import LoomingsDocuments
++
++@Suite("File names")
++struct FileNamesTests {
++    @Test("A name with no writing extension gets one")
++    func extensions() {
++        #expect(FileNames.fileName(for: "notes") == .success("notes.md"))
++        #expect(FileNames.fileName(for: "  notes.txt \n") == .success("notes.txt"))
++        #expect(FileNames.fileName(for: "Plan.MD") == .success("Plan.MD"))
++        #expect(FileNames.fileName(for: "v1.2") == .success("v1.2.md"))
++        #expect(FileNames.fileName(for: "report.pdf") == .success("report.pdf.md"))
++        #expect(FileNames.fileName(for: "notes", defaultExtension: "txt") == .success("notes.txt"))
++        #expect(FileNames.fileName(for: "notes", defaultExtension: "exe") == .success("notes.md"))
++        #expect(FileNames.fileName(for: "relatório") == .success("relatório.md"))
++    }
++
++    @Test("An empty name, a path and a hidden name are refused")
++    func refused() {
++        #expect(FileNames.fileName(for: "   ") == .failure(.empty))
++        #expect(FileNames.fileName(for: "a/b") == .failure(.separator))
++        #expect(FileNames.fileName(for: "../b.md") == .failure(.separator))
++        #expect(FileNames.fileName(for: "a:b") == .failure(.separator))
++        #expect(FileNames.fileName(for: ".hidden") == .failure(.hidden))
++    }
++
++    @Test("A used name gets a number")
++    func unused() throws {
++        let root = FileManager.default.temporaryDirectory
++            .appendingPathComponent("loomings-names-\(UUID().uuidString)")
++        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
++        defer { try? FileManager.default.removeItem(at: root) }
++        #expect(FileNames.unused("Untitled.md", in: root) == "Untitled.md")
++        try Data().write(to: root.appendingPathComponent("Untitled.md"))
++        #expect(FileNames.unused("Untitled.md", in: root) == "Untitled 2.md")
++        try Data().write(to: root.appendingPathComponent("Untitled 2.md"))
++        #expect(FileNames.unused("Untitled.md", in: root) == "Untitled 3.md")
++    }
++}

@@ -1,0 +1,375 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 7088875..6d06299 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -39,6 +39,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+   narrower keeps 200 pt for each pane.
+ - The library table of the References tab shows the focus ring when it has
+   the keys.
++- The filter of the library waits 60 ms after a key before it filters, so a
++  large library is filtered one time for a word. Return and the arrow keys
++  apply the typed filter first.
+ - JetBrains Mono has its Bold, Italic and Bold Italic files, and Source Serif 4
+   its Bold Italic. Styled Markdown and the preview use the real faces: bold
+   is no longer drawn with a stroke and italic is no longer a slanted roman.
+@@ -74,6 +77,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ - A key press no longer rebuilds the Open Recent, Shelf, Go to Heading and
+   Compare With menus; they are filled when they open.
+ - A preview render that waited behind a newer edit never starts.
++- `Loomings --preview-apply` measures the main-thread part of a preview
++  update. A one-block update is less than 8 ms through 1 MB; the numbers are
++  in `macos/ACCEPTANCE.md`.
+ - The writing-history copy of the text is made only for a recording document,
+   and the "has a history" answer is kept until the history or the window
+   changes.
+diff --git a/CLAUDE.md b/CLAUDE.md
+index c6d2dec..0bb9b47 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -214,6 +214,7 @@ release numbers.
+ caffeinate -di macos/dist/Loomings.app/Contents/MacOS/Loomings --self-test   # -d: a sleeping display hides the completion popup, and about 16 key-event checks fail; a sleeping Mac stalls the run
+ swift test --package-path macos         # Swift Testing; CLT has no XCTest
+ swift run -c release --package-path macos LoomingsBench
++macos/dist/Loomings.app/Contents/MacOS/Loomings --preview-apply   # the main-thread part of a preview update
+ 
+ node scripts/export-native-resources.mjs       # palettes + lessons + example
+ npm run export:native                          # the same, and the citation bundle first
+@@ -339,7 +340,14 @@ Stage 2 decisions worth preserving:
+   100 KB and 52 ms at 1 MB; a cold render 38 ms and 398 ms. The live
+   preview renderer is `PreviewRenderer(producesHTML: false)`; export builds a
+   fresh renderer with HTML. Keep the Typographer/Linkifier fast paths exact:
+-  a test checks they skip only text that cannot change.
++  a test checks they skip only text that cannot change. The main-thread part
++  of an update (`Loomings --preview-apply`, `PreviewApplyBench`) is less than
++  8 ms for a one-block edit through 1 MB, and about 0.6 s for the first
++  preview of 1 MB. `macos/ACCEPTANCE.md` has the table and the one slow case.
++- The library filter of the References tab waits 60 ms after a key
++  (`ReferencesView.filterDelay`). Return, the arrow keys and Escape apply or
++  clear the filter with no wait; a new command that reads `rows` after a key
++  in the field must call `flushFilter()` first.
+ - `Loomings --snapshot <dir> <file.md>` writes write/split/preview PNGs of the
+   real window without screen-recording access. Override preferences for one
+   run with argument defaults, e.g. `-Loomings.Native.themeFamily pequod
+diff --git a/macos/ACCEPTANCE.md b/macos/ACCEPTANCE.md
+index 00b4b3c..e2a1edd 100644
+--- a/macos/ACCEPTANCE.md
++++ b/macos/ACCEPTANCE.md
+@@ -152,6 +152,34 @@ converted fonts are cached per theme. Same machine, release build, Pequod dark.
+ - Remote images are not fetched. The preview shows a placeholder, as the web CSP does.
+   Local images and `data:` URIs are size-capped and decoded at preview width.
+ 
++## Preview apply on the main thread (2026-11-09)
++
++`LoomingsBench --preview` measures the render on its queue. This run measures the part
++that comes after it on the main thread, `PreviewTextView.render(_:documentURL:)`: the
++change of the text storage, the image pass and `resizeToFit`, which lays out the text.
++Command: `macos/dist/Loomings.app/Contents/MacOS/Loomings --preview-apply`. Same
++machine, release build, a 720 pt preview, the mixed corpus of `LoomingsBench`.
++
++| Corpus | Cold apply median | Cold apply p95 | One-block apply median | One-block apply p95 |
++|---:|---:|---:|---:|---:|
++| 10 KB | 5.7 ms | 6.4 ms | 0.2 ms | 0.2 ms |
++| 100 KB | 55.3 ms | 56.1 ms | 0.8 ms | 0.8 ms |
++| 1 MB | 570 ms | 583 ms | 7.4 ms | 7.9 ms |
++
++- A one-block update holds the main thread for less than 8 ms through 1 MB. With the
++  render (51.5 ms at 1 MB), the 150 ms preview edit target passes. No layout change was
++  made: a layout that is not contiguous would add risk for no gain in typing.
++- The cold apply is the cost of the first preview of a document (open, or a change to
++  Split or Preview). At 1 MB it holds the main thread for about 0.6 s, one time.
++- One case is slower, one time for each document. The first render makes a separate
++  text for each block. From the second render, equal blocks share one text. For a
++  block with a frame (in the corpus, each code block and each quotation), a separate
++  text is not equal to the shared one, so the first update replaces all the text from
++  the first to the last of these blocks. A variant of the bench that did this on each
++  update (not in the tree) measured 66 ms at 100 KB and 2.0 s at 1 MB. The cause is the
++  cache of `PreviewRenderer`: it gives a hit only for a block of an earlier render. This
++  is not fixed. It needs two or more equal framed blocks in one document.
++
+ ## Teaching report (2026-11-01)
+ 
+ The learner's checker (and, later, exercise checks and section limits) runs
+diff --git a/macos/Sources/LoomingsApp/PreviewApplyBench.swift b/macos/Sources/LoomingsApp/PreviewApplyBench.swift
+new file mode 100644
+index 0000000..284beb0
+--- /dev/null
++++ b/macos/Sources/LoomingsApp/PreviewApplyBench.swift
+@@ -0,0 +1,155 @@
++import AppKit
++import LoomingsPreview
++
++/// `Loomings --preview-apply`: the time of the main-thread part of a preview
++/// update. `LoomingsBench --preview` measures the render on its queue; this
++/// measures what comes after it, `PreviewTextView.render(_:documentURL:)`:
++/// the change of the text storage, the image pass and `resizeToFit` (layout).
++@MainActor
++enum PreviewApplyBench {
++    static func run() -> Int32 {
++        print("Preview apply (main thread), milliseconds")
++        print("size      case       runs   median      p95")
++        // The first render of a process also starts the text system. It is
++        // not part of an update, so it runs before the measurement.
++        do {
++            let (window, view) = makeView()
++            let small = PreviewRenderer(producesHTML: false).render(source: corpus(bytes: 2_000), documentURL: nil)
++            view.render(small, documentURL: nil)
++            window.orderOut(nil)
++        }
++        for bytes in [10_000, 100_000, 1_000_000] {
++            let source = corpus(bytes: bytes)
++            let edited = edit(source)
++            let renderer = PreviewRenderer(producesHTML: false)
++            let cold = renderer.render(source: source, documentURL: nil)
++            // The renderer keeps one text for equal blocks from its second
++            // render on. The two renders of the edit come after that, as in a
++            // document that is open for some time.
++            _ = renderer.render(source: edited, documentURL: nil)
++            let first = renderer.render(source: source, documentURL: nil)
++            let second = renderer.render(source: edited, documentURL: nil)
++
++            let coldRuns = bytes >= 1_000_000 ? 5 : 15
++            var colds: [Double] = []
++            for _ in 0..<coldRuns {
++                let (window, view) = makeView()
++                colds.append(time { view.render(cold, documentURL: nil) })
++                window.orderOut(nil)
++            }
++            report(bytes: bytes, name: "cold", samples: colds)
++
++            let (window, view) = makeView()
++            view.render(first, documentURL: nil)
++            let editRuns = bytes >= 1_000_000 ? 20 : 60
++            var edits: [Double] = []
++            for index in 0..<editRuns {
++                let next = index % 2 == 0 ? second : first
++                edits.append(time { view.render(next, documentURL: nil) })
++            }
++            window.orderOut(nil)
++            report(bytes: bytes, name: "one block", samples: edits)
++            let changed = changedBlocks(first, second)
++            if changed != 1 {
++                print("  The edit changed \(changed) of \(first.blocks.count) blocks: this row is not a one-block edit.")
++            }
++        }
++        return 0
++    }
++
++    /// A preview in a scroll view in a window, as in the app: `resizeToFit`
++    /// needs the scroll view.
++    private static func makeView() -> (NSWindow, PreviewTextView) {
++        let window = NSWindow(
++            contentRect: NSRect(x: 0, y: 0, width: 720, height: 800),
++            styleMask: [.titled],
++            backing: .buffered,
++            defer: false
++        )
++        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 720, height: 800))
++        scroll.hasVerticalScroller = true
++        let view = PreviewTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 800), textContainer: nil)
++        view.autoresizingMask = [.width]
++        scroll.documentView = view
++        window.contentView = scroll
++        return (window, view)
++    }
++
++    private static func time(_ work: () -> Void) -> Double {
++        let start = DispatchTime.now().uptimeNanoseconds
++        work()
++        return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
++    }
++
++    private static func report(bytes: Int, name: String, samples: [Double]) {
++        let sorted = samples.sorted()
++        let median = sorted[sorted.count / 2]
++        let p95 = sorted[min(sorted.count - 1, Int((Double(sorted.count) * 0.95).rounded(.up)) - 1)]
++        let size = bytes >= 1_000_000 ? "\(bytes / 1_000_000) MB" : "\(bytes / 1000) KB"
++        func pad(_ text: String, _ width: Int) -> String {
++            text + String(repeating: " ", count: max(0, width - text.count))
++        }
++        print(
++            pad(size, 10) + pad(name, 11) + pad("\(samples.count)", 7)
++                + pad(String(format: "%.1f", median), 12) + String(format: "%.1f", p95)
++        )
++    }
++
++    /// The mixed document of `LoomingsBench`: headings, prose, a list, a
++    /// quotation, a code block and inline marks.
++    private static func corpus(bytes: Int) -> String {
++        var text = ""
++        var number = 1
++        while text.utf8.count < bytes {
++            text += """
++            ## Section \(number)
++
++            Call me Ishmael. Some years ago, never mind how long precisely, I thought I would sail about a little and see the watery part of the world.
++
++            - first item \(number)
++            - second item with `code`
++            - third item
++
++            > It is a way I have of driving off the spleen.
++
++            ```swift
++            let whale = "white"
++            ```
++
++            A paragraph with *emphasis*, **strong text**, `inline code` and a [link](https://example.com/\(number)).
++
++
++            """
++            number += 1
++        }
++        return text
++    }
++
++    /// One word more in the first paragraph after the middle of the text.
++    private static func edit(_ source: String) -> String {
++        let middle = source.index(source.startIndex, offsetBy: source.count / 2)
++        guard let opening = source.range(of: "Call me Ishmael.", range: middle..<source.endIndex) else {
++            return source + " edited"
++        }
++        var edited = source
++        edited.insert(contentsOf: " Edited.", at: opening.upperBound)
++        return edited
++    }
++
++    /// The blocks that the preview replaces between two renders: all but the
++    /// equal blocks at the start and at the end, as in `PreviewTextView`.
++    private static func changedBlocks(_ old: PreviewDocument, _ new: PreviewDocument) -> Int {
++        func same(_ left: PreviewBlock, _ right: PreviewBlock) -> Bool {
++            left.kind == right.kind
++                && (left.attributed === right.attributed || left.attributed.isEqual(to: right.attributed))
++        }
++        let a = old.blocks, b = new.blocks
++        var prefix = 0
++        while prefix < min(a.count, b.count), same(a[prefix], b[prefix]) { prefix += 1 }
++        var suffix = 0
++        while suffix < min(a.count, b.count) - prefix, same(a[a.count - 1 - suffix], b[b.count - 1 - suffix]) {
++            suffix += 1
++        }
++        return max(a.count, b.count) - prefix - suffix
++    }
++}
+diff --git a/macos/Sources/LoomingsApp/ReferencesView.swift b/macos/Sources/LoomingsApp/ReferencesView.swift
+index 96c11de..a2d93ce 100644
+--- a/macos/Sources/LoomingsApp/ReferencesView.swift
++++ b/macos/Sources/LoomingsApp/ReferencesView.swift
+@@ -198,7 +198,29 @@ final class ReferencesView: NSView, NSSearchFieldDelegate, NSTableViewDataSource
+ 
+     // MARK: Input
+ 
++    /// The pause between a key in the field and the filter. A large library
++    /// is then filtered one time for a word, not one time for each letter.
++    private static let filterDelay: TimeInterval = 0.06
++    private var pendingFilter: DispatchWorkItem?
++
+     @objc private func filterChanged(_ sender: Any?) {
++        pendingFilter?.cancel()
++        let work = DispatchWorkItem { [weak self] in
++            self?.applyFilter()
++        }
++        pendingFilter = work
++        DispatchQueue.main.asyncAfter(deadline: .now() + Self.filterDelay, execute: work)
++    }
++
++    /// Applies a filter that waits. Return and the arrow keys act on the rows
++    /// of the typed text, so they call this first.
++    private func flushFilter() {
++        if pendingFilter != nil { applyFilter() }
++    }
++
++    private func applyFilter() {
++        pendingFilter?.cancel()
++        pendingFilter = nil
+         let selected = selectedKey
+         rows = list.rows(filter: filterField.stringValue)
+         tableView.reloadData()
+@@ -216,6 +238,7 @@ final class ReferencesView: NSView, NSSearchFieldDelegate, NSTableViewDataSource
+     }
+ 
+     private func insertSelection() {
++        flushFilter()
+         if rows.indices.contains(tableView.selectedRow) {
+             insert(rows[tableView.selectedRow])
+         } else if !filterField.stringValue.isEmpty, let firstEntry {
+@@ -260,6 +283,7 @@ final class ReferencesView: NSView, NSSearchFieldDelegate, NSTableViewDataSource
+ 
+     /// The arrow keys move through the rows while the focus stays in the field.
+     private func moveSelection(by step: Int) {
++        flushFilter()
+         var index = tableView.selectedRow < 0 ? (step > 0 ? -1 : rows.count) : tableView.selectedRow
+         repeat {
+             index += step
+@@ -282,7 +306,7 @@ final class ReferencesView: NSView, NSSearchFieldDelegate, NSTableViewDataSource
+                 onLeave?()
+             } else {
+                 filterField.stringValue = ""
+-                filterChanged(nil)
++                applyFilter()
+             }
+         default:
+             return false
+@@ -359,11 +383,20 @@ final class ReferencesView: NSView, NSSearchFieldDelegate, NSTableViewDataSource
+     var tableBackgroundForTesting: NSColor { tableView.backgroundColor }
+     var rowHeightForTesting: CGFloat { rows.first.map(style.height(of:)) ?? 0 }
+ 
++    /// Sets the filter and applies it with no pause.
+     func filterForTesting(_ text: String) {
++        filterField.stringValue = text
++        applyFilter()
++    }
++
++    /// Sets the filter as a key in the field does: the filter waits.
++    func typeFilterForTesting(_ text: String) {
+         filterField.stringValue = text
+         filterChanged(nil)
+     }
+ 
++    var filterIsPendingForTesting: Bool { pendingFilter != nil }
++
+     /// The titles of the context menu of the row with this key.
+     func menuTitlesForTesting(key: String) -> [String] {
+         rows.firstIndex { $0.key == key }.flatMap(contextMenu(forRow:))?.items.map(\.title) ?? []
+diff --git a/macos/Sources/LoomingsApp/SelfTest.swift b/macos/Sources/LoomingsApp/SelfTest.swift
+index 858f2c1..d399935 100644
+--- a/macos/Sources/LoomingsApp/SelfTest.swift
++++ b/macos/Sources/LoomingsApp/SelfTest.swift
+@@ -2614,6 +2614,23 @@ enum SelfTest {
+         check(controller.window?.firstResponder === textView, "the focus goes back from the field")
+         view.filterForTesting("")
+ 
++        // A typed filter waits 60 ms. An arrow key does not wait for it.
++        let allKeys = view.rowsForTesting.map(\.key)
++        view.typeFilterForTesting("nothing here")
++        check(view.filterIsPendingForTesting, "a typed filter waits")
++        check(view.rowsForTesting.map(\.key) == allKeys, "the rows stay while the filter waits")
++        check(pump(timeout: 2) { view.rowsForTesting.isEmpty }, "the typed filter is applied after the pause")
++        check(!view.filterIsPendingForTesting, "no filter waits after that")
++        view.typeFilterForTesting("silva")
++        controller.window?.makeFirstResponder(view.filterField)
++        (view.filterField.currentEditor() as? NSTextView)?.doCommand(by: #selector(NSResponder.moveDown(_:)))
++        check(
++            view.rowsForTesting.map(\.key) == ["silva2020"] && !view.filterIsPendingForTesting,
++            "an arrow key applies the typed filter first: \(view.rowsForTesting.map(\.key))"
++        )
++        view.filterForTesting("")
++        controller.window?.makeFirstResponder(textView)
++
+         // Escape in the field clears the filter, then leaves.
+         view.filterForTesting("silva")
+         controller.window?.makeFirstResponder(view.filterField)
+diff --git a/macos/Sources/LoomingsApp/main.swift b/macos/Sources/LoomingsApp/main.swift
+index 75f9224..93c3ac8 100644
+--- a/macos/Sources/LoomingsApp/main.swift
++++ b/macos/Sources/LoomingsApp/main.swift
+@@ -5,6 +5,10 @@ MainActor.assumeIsolated {
+         NSApplication.shared.setActivationPolicy(.accessory)
+         exit(SelfTest.run())
+     }
++    if CommandLine.arguments.contains("--preview-apply") {
++        NSApplication.shared.setActivationPolicy(.accessory)
++        exit(PreviewApplyBench.run())
++    }
+     if CommandLine.arguments.contains("--snapshot") {
+         NSApplication.shared.setActivationPolicy(.accessory)
+         exit(Snapshot.run(arguments: CommandLine.arguments))
