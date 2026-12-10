@@ -1,4 +1,9 @@
-@import url("/vendor/tryworks-design/css/index.css");
+/* The parts of the shared design's index.css, imported here one by one so each
+   carries a ?v= (src/docs.test.js keeps the list and order in step). */
+@import url("/vendor/tryworks-design/css/tokens.css?v=2.6.6");
+@import url("/vendor/tryworks-design/css/base.css?v=2.6.6");
+@import url("/vendor/tryworks-design/css/components.css?v=2.6.6");
+@import url("/vendor/tryworks-design/css/masthead.css?v=2.6.6");
 
 /* Loomings landing page in the Tryworks design.
    The console, tape labels, source/result pairs and ten Ensigns cards keep

@@ -99,6 +99,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Cancelling the fallback file picker resolves the open and removes the input.
 - The hashed asset location keeps the CSP, `nosniff` and `Referrer-Policy`
   headers; nginx does not inherit them once a location sets its own header.
+- The landing page imports the four parts of the shared Tryworks design one
+  by one, each with a `?v=`, so the corrected colours of the design are a new
+  URL at the edge cache. Before, `index.css` pulled them in without one.
 - Download blob URLs are revoked after the click, not in the same turn.
 
 ### Changed (web and tooling)

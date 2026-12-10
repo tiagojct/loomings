@@ -42,12 +42,24 @@ describe('landing page references', () => {
 describe('landing page fonts', () => {
   // The landing page imports the shared design, which declares its own
   // self-hosted faces. No hosted font service is involved.
-  const importRef = css.match(/@import url\("(\/vendor\/[^"]+)"\)/);
+  const importRef = css.match(/@import url\("(\/vendor\/[^"?]+)(?:\?[^"]*)?"\)/);
 
   it('imports the shared design layer', () => {
     expect(importRef).not.toBeNull();
     expect(existsSync(join(root, importRef[1].replace('/vendor/', 'vendor/')))).toBe(true);
     expect(css).not.toMatch(/fonts\.(?:googleapis|gstatic)\.com/);
+  });
+
+  // index.css of the package pulls its parts in with plain relative @imports,
+  // which no ?v= can reach. The landing page imports the same parts itself, in
+  // the same order, each cache-busted, so a design fix is a new URL at release.
+  it('imports each part of the shared layer, in order, with a version', () => {
+    const index = readFileSync(join(root, 'vendor/tryworks-design/css/index.css'), 'utf8');
+    const parts = [...index.matchAll(/@import url\("([^"]+)"\)/g)].map((m) => m[1]);
+    const imports = [...css.matchAll(/@import url\("([^"]+)"\)/g)].map((m) => m[1]);
+    expect(imports.map((ref) => ref.split('?')[0]))
+      .toEqual(parts.map((part) => `/vendor/tryworks-design/css/${part}`));
+    for (const ref of imports) expect(ref, ref).toMatch(/\?v=\d+\.\d+\.\d+$/);
   });
 
   it('every face the shared layer declares ships with the vendor copy', () => {
