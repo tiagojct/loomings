@@ -102,6 +102,7 @@
 		--rule: #2f3942;
 		--rule-strong: #66727c;
 		--accent: #86b4da;
+		/* Repeated on purpose: dark keeps the 18% mix, while light is a fixed hex. */
 		--accent-soft: color-mix(in srgb, var(--accent) 18%, var(--bg));
 		--sap: #a3c078;
 		--sap-soft: #253220;
@@ -122,6 +123,7 @@
 	--rule: #2f3942;
 	--rule-strong: #66727c;
 	--accent: #86b4da;
+	/* Repeated on purpose: dark keeps the 18% mix, while light is a fixed hex. */
 	--accent-soft: color-mix(in srgb, var(--accent) 18%, var(--bg));
 	--sap: #a3c078;
 	--sap-soft: #253220;

@@ -147,7 +147,7 @@ The package is consumed through `file:vendor/tryworks-design`. From the tryworks
 
 ## Accessibility
 
-- Text, muted ink and the accent reach 4.5:1 on the ground and on the sunk surface, and faint ink and gamboge on the ground, in both themes. `scripts/check.mjs` reads the values from `tokens.css`. Light faint ink and gamboge on the surface are below 4.5:1, so do not set text in them there.
+- In both themes, text, muted ink, faint ink, gamboge and the accent reach 4.5:1 on the ground and on the sunk surface, and the accent reaches 4.5:1 on `--accent-soft`. `--rule-strong` (field borders) keeps 3:1 on the surface. `--rule` keeps 1.5:1 on the ground: a design floor for a hairline (Maris decision D17), not a WCAG rule. `scripts/check.mjs` reads the values from `tokens.css` and tests each pair.
 - Focus is a 2px accent outline with a 3px offset.
 - The theme button, menu button and tabs are real buttons with `aria-expanded`, `aria-selected` and arrow-key support.
 - The skip link is first in the tab order.
