@@ -1,18 +1,22 @@
 {%- set L = strings -%}
 {%- set home = "/" -%}
+{#- strings.lang is the language of the interface words (strings, nav, footer).
+    On a page in another language, the parts with those words say so. #}
+{%- set uiLang = L.lang -%}
+{%- set chromeLang = (' lang="' + uiLang + '"') if (uiLang and lang and not ((lang | lower).startsWith(uiLang | lower))) else "" -%}
 <!doctype html>
 <html lang="{{ lang or 'en-GB' }}" data-theme-key="{{ design.themeKey or 'tryworks-theme' }}">
 <head>
 	{% include "head.njk" %}
 </head>
 <body class="{{ bodyClass or 'page' }}">
-	<a class="skip" href="#main">{{ L.skip or "Skip to content" }}</a>
+	<a class="skip" href="#main"{{ chromeLang | safe }}>{{ L.skip or "Skip to content" }}</a>
 
 	{%- if masthead %}
 	{% include "masthead.njk" %}
 	{%- endif %}
 
-	<header class="site-header">
+	<header class="site-header"{{ chromeLang | safe }}>
 		<div class="wrap header-inner">
 			<a class="brand" href="{{ home }}">
 				{%- if site.brandMark %}{{ site.brandMark | safe }}{% endif %}
@@ -26,6 +30,7 @@
 				</ul>
 			</nav>
 			<div class="header-tools">
+				{%- include "header-tools.njk" ignore missing %}
 				{%- if alt %}
 				<a class="tool-link lang-link" href="{{ alt }}" hreflang="{{ altLang }}" lang="{{ altLang }}">{{ altLabel }}</a>
 				{%- endif %}
@@ -44,11 +49,11 @@
 	</header>
 
 	{% if bodyClass == "home" %}
-		<main id="main">
+		<main id="main" tabindex="-1">
 			{{ content | safe }}
 		</main>
 	{% else %}
-		<main id="main" class="wrap doc">
+		<main id="main" class="wrap doc" tabindex="-1">
 			{%- if title and not hideTitle %}
 			<header class="doc-header">
 				<p class="runhead"><span>{{ site.title }}</span>{% if eyebrow %}<span class="mid">{{ eyebrow }}</span>{% endif %}</p>
@@ -57,15 +62,22 @@
 			</header>
 			{%- endif %}
 			<div class="doc-body">
+				{% if content | hasToc and not hideToc %}
+				<details class="toc-mobile"{{ chromeLang | safe }} hidden>
+					<summary>{{ L.onThisPage or "On this page" }}</summary>
+					<ol></ol>
+				</details>
+				{% endif %}
 				<article class="prose">
 					{{ content | safe }}
+					{%- include "page-end.njk" ignore missing %}
 					{% if contentLicense == "CC BY 4.0" %}
-					<p class="content-licence">Tiago Jacinto. Text: <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Third-party assets retain their stated credits.</p>
+					<p class="content-licence"{{ chromeLang | safe }}>Tiago Jacinto. Text: <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Third-party assets retain their stated credits.</p>
 					{% endif %}
 				</article>
-				{% if content | hasToc %}
-			<aside class="toc" id="toc" hidden>
-					<h2 class="toc-title">{{ L.onThisPage or "On this page" }}</h2>
+				{% if content | hasToc and not hideToc %}
+			<aside class="toc" id="toc" aria-labelledby="toc-title"{{ chromeLang | safe }} hidden>
+					<h2 class="toc-title" id="toc-title">{{ L.onThisPage or "On this page" }}</h2>
 					<ol></ol>
 				</aside>
 				{% endif %}
@@ -74,5 +86,6 @@
 	{% endif %}
 
 	{% include "footer.njk" %}
+	{%- include "body-end.njk" ignore missing %}
 </body>
 </html>

@@ -11,18 +11,32 @@
 		return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 	}
 
+	// The browser chrome follows the chosen theme, not just the OS setting.
+	function syncThemeColor() {
+		var meta = document.querySelector('meta[name="theme-color"]');
+		if (!meta || typeof getComputedStyle !== "function") return;
+		var bg = getComputedStyle(root).getPropertyValue("--bg").trim();
+		meta.setAttribute("content", bg || (currentTheme() === "dark" ? "#12171c" : "#e9ece6"));
+	}
+
 	function ready() {
+		syncThemeColor();
 		// ---- theme: the button switches between light and dark and remembers the choice
 		var themeBtn = document.getElementById("theme-toggle");
 		if (themeBtn) {
 			themeBtn.addEventListener("click", function () {
 				var next = currentTheme() === "dark" ? "light" : "dark";
 				root.dataset.theme = next;
+				syncThemeColor();
 				try {
 					localStorage.setItem(themeKey, next);
 				} catch (e) {}
 			});
 		}
+
+		// ---- the book contents collapse to their summary on narrow screens
+		var bookNav = document.querySelector("details.book-nav[data-collapse-mobile]");
+		if (bookNav && window.matchMedia("(max-width: 60rem)").matches) bookNav.open = false;
 
 		// ---- menu: on narrow screens the button shows and hides the page list
 		var menuBtn = document.getElementById("menu-toggle");
@@ -32,6 +46,12 @@
 				var open = menuBtn.getAttribute("aria-expanded") !== "true";
 				menuBtn.setAttribute("aria-expanded", String(open));
 				document.body.classList.toggle("menu-open", open);
+				// The revealed links sit before the button in the DOM, so move
+				// focus forward into them instead of leaving it behind them.
+				if (open) {
+					var first = nav.querySelector("a");
+					if (first) first.focus();
+				}
 			});
 			document.addEventListener("keydown", function (e) {
 				if (e.key !== "Escape" || menuBtn.getAttribute("aria-expanded") !== "true") return;
@@ -41,7 +61,7 @@
 			});
 		}
 
-		// ---- tabs (arrow keys move between them)
+		// ---- tabs (arrow keys, Home and End move between them)
 		document.querySelectorAll("[data-tabs]").forEach(function (box) {
 			var tabs = Array.prototype.slice.call(box.querySelectorAll('[role="tab"]'));
 			function select(tab) {
@@ -57,8 +77,9 @@
 					select(tab);
 				});
 				tab.addEventListener("keydown", function (e) {
-					var j = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : null;
-					if (j === null) return;
+					var keys = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 };
+					if (!(e.key in keys)) return;
+					var j = keys[e.key];
 					e.preventDefault();
 					var next = tabs[(j + tabs.length) % tabs.length];
 					select(next);
@@ -67,23 +88,37 @@
 			});
 		});
 
-		// ---- copy buttons on commands
-		document.querySelectorAll("pre.cmd, pre.code-with-copy").forEach(function (pre) {
+		// ---- one copy control on every code block, with a stable announcement
+		var copyStatus = document.createElement("span");
+		copyStatus.className = "visually-hidden";
+		copyStatus.setAttribute("role", "status");
+		if (document.body) document.body.appendChild(copyStatus);
+		document.querySelectorAll(".prose pre, pre.cmd, pre.code-with-copy, .book-appendix pre").forEach(function (pre) {
+			if (pre.querySelector(".copy-btn")) return;
 			var btn = document.createElement("button");
 			btn.type = "button";
 			btn.className = "copy-btn";
 			btn.textContent = "Copy";
+			// The button words are English; say so on a page in another language.
+			if (!/^en\b/i.test(document.documentElement.lang || "en")) btn.lang = "en";
 			btn.addEventListener("click", function () {
 				var text = (pre.querySelector("code") || pre).textContent.trim();
-				var done = function () {
-					btn.textContent = "Copied";
-					btn.classList.add("copied");
+				var show = function (label) {
+					btn.textContent = label;
+					copyStatus.textContent = label === "Copied" ? "Copied to clipboard." : "Could not copy to clipboard.";
+					btn.classList.toggle("copied", label === "Copied");
 					setTimeout(function () {
 						btn.textContent = "Copy";
 						btn.classList.remove("copied");
 					}, 1600);
 				};
-				if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, function () {});
+				var failed = function () {
+					show("Copy failed");
+				};
+				if (!navigator.clipboard) return failed();
+				navigator.clipboard.writeText(text).then(function () {
+					show("Copied");
+				}, failed);
 			});
 			pre.appendChild(btn);
 		});
@@ -117,22 +152,34 @@
 			}
 		});
 
-		// ---- "On this page", for pages with four sections or more
+		// ---- "On this page", for pages with two sections or more (the hasToc filter)
 		var toc = document.getElementById("toc");
+		var mobileToc = document.querySelector(".toc-mobile");
 		var heads = prose.querySelectorAll("h2[id]");
-		if (!toc || heads.length < 2) return;
-		var list = toc.querySelector("ol");
+		if ((!toc && !mobileToc) || heads.length < 2) return;
+		var list = toc && toc.querySelector("ol");
+		var mobileList = mobileToc && mobileToc.querySelector("ol");
 		var links = [];
 		heads.forEach(function (h) {
-			var li = document.createElement("li");
-			var a = document.createElement("a");
-			a.href = "#" + h.id;
-			a.textContent = h.textContent;
-			li.appendChild(a);
-			list.appendChild(li);
-			links.push(a);
+			var label = h.cloneNode(true);
+			label.querySelectorAll(".header-anchor").forEach(function (anchor) {
+				anchor.remove();
+			});
+			var linksHere = [];
+			[list, mobileList].forEach(function (target) {
+				if (!target) return;
+				var li = document.createElement("li");
+				var a = document.createElement("a");
+				a.href = "#" + h.id;
+				a.textContent = label.textContent.trim();
+				li.appendChild(a);
+				target.appendChild(li);
+				linksHere.push(a);
+			});
+			links.push(linksHere[0]);
 		});
-		toc.hidden = false;
+		if (toc) toc.hidden = false;
+		if (mobileToc) mobileToc.hidden = false;
 		if (!("IntersectionObserver" in window)) return;
 		var observer = new IntersectionObserver(
 			function (entries) {

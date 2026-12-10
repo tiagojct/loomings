@@ -43,13 +43,13 @@ export default function (eleventyConfig) {
 }
 ```
 
-`designPlugin` registers the filters and shortcodes and copies `css/` and `fonts/` to `assets/`. Pages set `layout: base.njk`.
+`designPlugin` registers the filters and shortcodes, copies `css/`, `fonts/` and `js/` to `assets/`, and adds markdown-it-anchor to the Markdown library: `h2` and `h3` get an id and a `#` link after the text. Pages set `layout: base.njk`.
 
-Front matter the base layout reads: `title`, `description`, `lead`, `eyebrow`, `bodyClass`, `hideTitle`, `noindex`, `alt`, `altLang`, `altLabel`, `masthead`, `tool`, `contentLicense`.
+Front matter the base layout reads: `title`, `description`, `lead`, `eyebrow`, `bodyClass`, `hideTitle`, `noindex`, `alt`, `altLang`, `altLabel`, `masthead`, `tool`, `contentLicense`, `noAnalytics` (omits the analytics script from the page).
 
 Set `contentLicense: "CC BY 4.0"` for migrated Notes content. The layout adds the original-author attribution, a link to the licence, and the exception for separately credited third-party material. Pages without this value keep their existing footer.
 
-Data files it reads: `site` (`url`, `title`, `description`, `brand`, `brandMark`, `footerAbout`, `citation`, `repo`, `favicon`), `nav` (array of `{url, label}`), `strings` (`skip`, `mainMenu`, `menu`, `theme`, `footer`, `onThisPage`), `design` (`css`, `js`, `themeKey`, `ogImage`, `preload`), and `versions` (array of strings).
+Data files it reads: `site` (`url`, `title`, `description`, `brand`, `brandMark`, `footerAbout`, `citation`, `repo`, `favicon`), `nav` (array of `{url, label}`), `strings` (`lang`, `skip`, `mainMenu`, `menu`, `theme`, `footer`, `onThisPage`; `lang` is the language of these words and of `nav`, and on a page whose `lang` differs the skip link, header, contents list, footer and licence line get `lang` set to it), `design` (`css`, `js`, `themeKey`, `ogImage`, `preload`; a page or folder can set its own `ogImage`, a site path to a 1200x630 image), and `versions` (array of strings).
 
 Shortcodes:
 
@@ -57,15 +57,17 @@ Shortcodes:
 |---|---|
 | `{% figure "src", "alt", "caption", "fig-id" %}` | A figure with a caption |
 | `{% callout "note" %}…{% endcallout %}` | A callout; `note`, `tip` or `warning`; optional second argument is the title |
-| `{% tabs %}{% tab "R" %}…{% endtab %}{% endtabs %}` | A tab set |
+| `{% tabs %}{% tab "R" %}…{% endtab %}{% endtabs %}` | A tab set; a tab may hold any markup |
 | `{% refs %}…{% endrefs %}` | The reference container |
-| `{% masthead %}` | The masthead, outside the base layout |
+| `{% masthead %}` | The masthead, outside the base layout; marks the page's `tool`, or the tool named in `{% masthead "loomings" %}` |
 
-Filters: `slugify`, `num`, `isoDate`, `monthYear`.
+Filters: `hasToc` (true when the HTML has two `h2` ids or more; the layout uses it), `slugify`, `num`, `isoDate`, `monthYear`.
+
+The copy buttons that `js/design.js` adds say "Copy" in English; on a page in another language they carry `lang="en"`.
 
 ## The accent
 
-`--accent` in `css/tokens.css` is the only accent property. `--accent-soft` is derived from it with `color-mix`, so it follows. Change the two `--accent` values, light and dark, and nothing else.
+`--accent` in `css/tokens.css` is the only accent property. In dark, `--accent-soft` is derived from it with `color-mix` (18% on the ground), so it follows. In light, `--accent-soft` is the fixed `#d1dadb`, so that the accent keeps 4.5:1 on its own wash (4.88:1; the 18% mix gave 4.50:1). Change the two `--accent` values, light and dark; if you change the light one, set a light `--accent-soft` again that keeps 4.5:1 (`scripts/check.mjs` tests it).
 
 The package ships the Sub-Sub value, Prussian blue: `#2c5d87` light, `#86b4da` dark. Both pass 4.5:1 against the page ground.
 
@@ -78,6 +80,12 @@ Type: `--serif`, `--sans`, `--mono`.
 Layout: `--wrap`, `--radius`.
 
 Every token has a light and a dark value except the terminal text colours, which stay fixed on the dark terminal ground.
+
+## App themes
+
+The app themes are in their own repo, `tools/tryworks-themes` in the Quarterdeck workspace (tiagojct/tryworks-themes): Zotero, Firefox, Obsidian, ZapFast, Ghostty, Herdr, opencode, Claude Code and bat. It reads this package from a vendored copy (`npm run design:vendor`).
+
+The Proof tone (`css/proof.css`) and its sans, Luciole, left this package on 10 December 2026; Proof is now in its own repository, probatio. Git history keeps the files.
 
 ## Components
 
@@ -98,6 +106,17 @@ Existing `.table-wrap` and `.table-scroll` containers are reused, so a labelled 
 Footer: `.site-footer`, `.footer-inner`, `.footer-about`, `.cite`, `.footer-nav`, `.footer-versions`.
 
 Shortcode output: `.callout`, `.callout-title`, `.tabs`, `.tablist`, `.tab-panel`, `.figure`.
+
+## Site slots
+
+The base layout and `head.njk` include four optional files from the site's includes folder. A site that does not have a file gets nothing.
+
+| File | Where it goes |
+|---|---|
+| `head-extra.njk` | End of `<head>`: extra meta tags, structured data, feeds |
+| `header-tools.njk` | Start of `.header-tools`: extra header buttons |
+| `page-end.njk` | End of `.prose`, before the licence line |
+| `body-end.njk` | End of `<body>`: dialogs and scripts |
 
 ## The masthead
 
@@ -128,7 +147,7 @@ The package is consumed through `file:vendor/tryworks-design`. From the tryworks
 
 ## Accessibility
 
-- Every colour pair meets 4.5:1 for text and 3:1 for non-text at the shipped accent.
+- Text, muted ink and the accent reach 4.5:1 on the ground and on the sunk surface, and faint ink and gamboge on the ground, in both themes. `scripts/check.mjs` reads the values from `tokens.css`. Light faint ink and gamboge on the surface are below 4.5:1, so do not set text in them there.
 - Focus is a 2px accent outline with a 3px offset.
 - The theme button, menu button and tabs are real buttons with `aria-expanded`, `aria-selected` and arrow-key support.
 - The skip link is first in the tab order.

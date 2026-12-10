@@ -22,8 +22,15 @@ body {
 	text-rendering: optimizeLegibility;
 }
 
-a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
-a:hover { text-decoration-thickness: 2px; }
+/* A link keeps a fine underline in its own colour; hover draws it at full strength. */
+a {
+	color: var(--accent);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+	text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+	transition: color 0.15s ease-out, text-decoration-color 0.15s ease-out;
+}
+a:hover { text-decoration-color: currentColor; }
 img { max-width: 100%; height: auto; display: block; }
 code, pre, kbd { font-family: var(--mono); font-variant-numeric: normal; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

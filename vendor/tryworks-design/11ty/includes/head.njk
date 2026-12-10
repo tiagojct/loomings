@@ -8,19 +8,20 @@
 {% if noindex %}<meta name="robots" content="noindex">
 {% endif %}<link rel="canonical" href="{{ site.url }}{{ page.url }}">
 {%- if alt %}
+<link rel="alternate" hreflang="{{ lang or 'en-GB' }}" href="{{ site.url }}{{ page.url }}">
 <link rel="alternate" hreflang="{{ altLang }}" href="{{ site.url }}{{ alt }}">
-<link rel="alternate" hreflang="x-default" href="{{ site.url }}{{ page.url }}">
+<link rel="alternate" hreflang="x-default" href="{{ site.url }}{{ xDefault or page.url }}">
 {%- endif %}
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#e9ece6" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#12171c" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#e9ece6">
 <meta property="og:title" content="{{ title or site.title }}">
 <meta property="og:description" content="{{ description or site.description }}">
 <meta property="og:url" content="{{ site.url }}{{ page.url }}">
-<meta property="og:type" content="website">
-<meta property="og:locale" content="en_GB">
-{%- if design.ogImage %}
-<meta property="og:image" content="{{ site.url }}{{ design.ogImage }}">
+<meta property="og:type" content="{{ ogType or 'website' }}">
+<meta property="og:locale" content="{{ ogLocale or 'en_GB' }}">
+{%- set shareImage = ogImage or design.ogImage %}
+{%- if shareImage %}
+<meta property="og:image" content="{{ site.url }}{{ shareImage }}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
@@ -33,9 +34,9 @@
 <link rel="preload" href="{{ face }}" as="font" type="font/woff2" crossorigin>
 {%- endfor %}
 {%- endif %}
-<link rel="stylesheet" href="{{ cssHref }}{% if assetVersion %}?v={{ assetVersion }}{% endif %}">
-{%- for extra in design.extraCss %}
-<link rel="stylesheet" href="{{ extra }}{% if assetVersion %}?v={{ assetVersion }}{% endif %}">
+<link rel="stylesheet" href="{{ cssHref | assetUrl }}">
+{%- for extra in extraCss or design.extraCss %}
+<link rel="stylesheet" href="{{ extra | assetUrl }}">
 {%- endfor %}
 <script>
 	// Set the theme before the first paint: the saved choice, or the system setting.
@@ -44,9 +45,11 @@
 		if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
 	} catch (e) {}
 </script>
-{%- if site.analytics %}
+{%- if site.analytics and not noAnalytics %}
 <script defer src="{{ site.analytics.src }}"{% if site.analytics.id %} data-website-id="{{ site.analytics.id }}"{% endif %}></script>
 {%- endif %}
 {%- if jsHref %}
-<script src="{{ jsHref }}{% if assetVersion %}?v={{ assetVersion }}{% endif %}" defer></script>
+<script src="{{ jsHref | assetUrl }}" defer></script>
 {%- endif %}
+{#- Site slot: a site may add src/_includes/head-extra.njk for its own meta tags. #}
+{% include "head-extra.njk" ignore missing %}

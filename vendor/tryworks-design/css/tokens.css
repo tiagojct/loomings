@@ -35,26 +35,38 @@
 }
 
 :root {
+	/* Native controls and scroll bars follow the site theme, not only the system. */
+	color-scheme: light;
 	--serif: "Literata", Georgia, "Times New Roman", serif;
 	--sans: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
 	--mono: "Atkinson Hyperlegible Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+	/* One fluid scale for the whole site. The book cover is the display step. */
+	--step--1: clamp(0.85rem, 0.9vw, 0.9rem);
+	--step-0: 1rem;
+	--step-1: clamp(1.05rem, 1.4vw, 1.2rem);
+	--step-2: clamp(1.15rem, 2vw, 1.45rem);
+	--step-3: clamp(1.65rem, 3vw, 2.35rem);
+	--step-4: clamp(2.1rem, 4.6vw, 3.2rem);
+	--step-5: clamp(2.35rem, 5vw, 3.75rem);
+	--step-6: clamp(3.4rem, 7vw, 6rem);
 
 	--bg: #e9ece6; /* the sheet */
 	--surface: #dfe3dc; /* a sunk field: inline code, table heads */
 	--raised: #f4f5f1; /* the plate field, inside the plate mark */
 	--text: #16202a; /* copperplate ink */
 	--muted: #44505b;
-	--faint: #5d6870;
-	--rule: #c6ccc6; /* a fine engraved line */
-	--rule-strong: #7d878e; /* the plate mark, field borders */
+	--faint: #58636c;
+	--rule: #bac0bd; /* a fine engraved line */
+	--rule-strong: #737c82; /* the plate mark, field borders */
 
 	/* The one accent. Sub-Sub value: Prussian blue. */
 	--accent: #2c5d87;
-	--accent-soft: color-mix(in srgb, var(--accent) 18%, var(--bg));
+	--accent-soft: #d1dadb; /* a fixed wash: the accent keeps 4.5:1 on it */
 
 	--sap: #4f6a2e; /* applied, checked */
 	--sap-soft: #dfe7d2;
-	--gamboge: #86601a; /* a preview */
+	--gamboge: #7f5c1e; /* a preview */
 	--gamboge-soft: #f2e5c6;
 
 	--term-bg: #16202a;
@@ -64,6 +76,14 @@
 	--term-add: #a3c078;
 	--term-rem: #e6866d;
 
+	/* Syntax tokens on the dark terminal field. The course sets its own set
+	   below for code on the light surface. */
+	--tok-fn: #c9a7e6;
+	--tok-str: #a7c98a;
+	--tok-num: #e6b980;
+	--tok-com: #97a3ab;
+	--tok-key: #8ab8e0;
+
 	--wrap: 76rem;
 	--radius: 2px;
 }
@@ -72,15 +92,17 @@
    brighter washes. */
 @media (prefers-color-scheme: dark) {
 	:root:not([data-theme="light"]) {
+		color-scheme: dark;
 		--bg: #12171c;
 		--surface: #0d1115;
 		--raised: #192128;
 		--text: #dce1de;
 		--muted: #a6b0b3;
 		--faint: #8d989d;
-		--rule: #2c363f;
+		--rule: #2f3942;
 		--rule-strong: #66727c;
 		--accent: #86b4da;
+		--accent-soft: color-mix(in srgb, var(--accent) 18%, var(--bg));
 		--sap: #a3c078;
 		--sap-soft: #253220;
 		--gamboge: #e2b45a;
@@ -90,15 +112,17 @@
 }
 
 :root[data-theme="dark"] {
+	color-scheme: dark;
 	--bg: #12171c;
 	--surface: #0d1115;
 	--raised: #192128;
 	--text: #dce1de;
 	--muted: #a6b0b3;
 	--faint: #8d989d;
-	--rule: #2c363f;
+	--rule: #2f3942;
 	--rule-strong: #66727c;
 	--accent: #86b4da;
+	--accent-soft: color-mix(in srgb, var(--accent) 18%, var(--bg));
 	--sap: #a3c078;
 	--sap-soft: #253220;
 	--gamboge: #e2b45a;

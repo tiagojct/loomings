@@ -27,7 +27,14 @@ export function monthYear(value, locale = "en-GB") {
 	return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(new Date(value));
 }
 
+// A page gets "On this page" when it has two sections or more (base.njk,
+// design.js). markdown-it-anchor gives each h2 its id.
+export function hasToc(content) {
+	return ((content || "").match(/<h2 id="/g) || []).length >= 2;
+}
+
 export function registerFilters(eleventyConfig) {
+	eleventyConfig.addFilter("hasToc", hasToc);
 	eleventyConfig.addFilter("slugify", slugify);
 	eleventyConfig.addFilter("num", num);
 	eleventyConfig.addFilter("isoDate", isoDate);

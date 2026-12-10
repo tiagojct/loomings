@@ -372,6 +372,9 @@ export const PALETTES = {
   // one blue. Mapped like the others: bg <- --bg, bgElev <- --raised,
   // bgDeep <- --surface, fg <- --text, fgDim <- --muted, fgGhost <- --faint,
   // accent <- --accent, border <- --rule, selection <- --accent-soft.
+  // Light selection keeps the old 18% accent mix (#c7d2d5): the fixed
+  // --accent-soft #d1dadb is 1.19:1 on bg, under the 1.2 floor of a
+  // visible selection in palettes.test.js.
   tryworks: {
     label: 'Tryworks',
     modes: { dark: 'Night plate', light: 'The sheet' },
@@ -385,7 +388,7 @@ export const PALETTES = {
       accent:       '#86b4da',
       accentLight:  '#86b4da',
       accentDim:    '#8d989d',
-      border:       '#2c363f',
+      border:       '#2f3942',
       selection:    '#27333e',
       onAccent:     '#12171c',
     },
@@ -395,11 +398,11 @@ export const PALETTES = {
       bgDeep:       '#dfe3dc',
       fg:           '#16202a',
       fgDim:        '#44505b',
-      fgGhost:      '#5d6870',
+      fgGhost:      '#58636c',
       accent:       '#2c5d87',
       accentLight:  '#2c5d87',
-      accentDim:    '#5d6870',
-      border:       '#c6ccc6',
+      accentDim:    '#58636c',
+      border:       '#bac0bd',
       selection:    '#c7d2d5',
       onAccent:     '#f4f5f1',
     },
