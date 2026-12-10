@@ -83,7 +83,7 @@ Every token has a light and a dark value except the terminal text colours, which
 
 ## App themes
 
-The app themes are in their own repo, `tools/tryworks-themes` in the Quarterdeck workspace (tiagojct/tryworks-themes): Zotero, Firefox, Obsidian, ZapFast, Ghostty, Herdr, opencode, Claude Code and bat. It reads this package from a vendored copy (`npm run design:vendor`).
+The app themes are in their own repo, `~/tools/tryworks-themes` (tiagojct/tryworks-themes): Zotero, Obsidian, ZapFast, CotEditor, Ghostty, Herdr, opencode and Claude Code. It reads this package from a vendored copy (`npm run design:vendor`).
 
 The Proof tone (`css/proof.css`) and its sans, Luciole, left this package on 10 December 2026; Proof is now in its own repository, probatio. Git history keeps the files.
 
