@@ -1,6 +1,6 @@
 # @tiagojct/tryworks-design
 
-The Tryworks design. One plate system, used by tryworks.tiagojacinto.eu, subsub.tiagojacinto.eu, antedraft.tiagojacinto.eu and loomings.tiagojacinto.eu.
+The Tryworks design. One plate system, used by tryworks.eu, subsub.tiagojacinto.eu, antedraft.tiagojacinto.eu and loomings.tiagojacinto.eu.
 
 Two layers:
 
@@ -127,12 +127,12 @@ In 11ty, set `masthead: true` in front matter. In plain HTML, paste this above t
 ```html
 <div class="masthead">
 	<div class="wrap masthead-inner">
-		<p>Part of <a href="https://tryworks.tiagojacinto.eu/">Tryworks</a>, a learning hub for health researchers.</p>
+		<p>Part of <a href="https://tryworks.eu/">Tryworks</a>, a learning hub for health researchers.</p>
 		<nav aria-label="Tryworks tools">
 			<ul>
-				<li><a href="https://tryworks.tiagojacinto.eu/tools/sub-sub/">Sub-Sub</a></li>
-				<li><a href="https://tryworks.tiagojacinto.eu/tools/antedraft/">Antedraft</a></li>
-				<li><a href="https://tryworks.tiagojacinto.eu/tools/loomings/">Loomings</a></li>
+				<li><a href="https://tryworks.eu/tools/sub-sub/">Sub-Sub</a></li>
+				<li><a href="https://tryworks.eu/tools/antedraft/">Antedraft</a></li>
+				<li><a href="https://tryworks.eu/tools/loomings/">Loomings</a></li>
 			</ul>
 		</nav>
 	</div>
